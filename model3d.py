@@ -111,6 +111,7 @@ def grid_model(boreholes, cell=0.0, dz=2.0, mode="elevation", k=4, maxdist=0.0,
     eps = 1.0
     ncells = 0
     for ix in range(nx):
+        core.progress(ix, nx, "Grid model - computing the cells")
         for iy in range(ny):
             cx, cy = x0 + (ix + 0.5) * cell, y0 + (iy + 0.5) * cell
             dist = sorted(((math.hypot(b.x - cx, b.y - cy), b) for b in bhs),
@@ -404,6 +405,7 @@ def build_layers(solids, colors, group_name, edges=False, registry=None, volume=
     root = QgsProject.instance().layerTreeRoot()
     group = root.insertGroup(0, group_name)
     state = {"err": None, "count": 0}
+    made = []                              # ids of the layers made here (removed when the user cancels)
 
     def polygon(ring3d):
         pts = [QgsPoint(x, y, z) for x, y, z in ring3d] + [QgsPoint(*ring3d[0])]
@@ -415,7 +417,8 @@ def build_layers(solids, colors, group_name, edges=False, registry=None, volume=
         by_lit = {}
         for faces, lit in objs:
             by_lit.setdefault(lit, []).append(faces)
-        for lit, bodies in sorted(by_lit.items(), key=lambda kv: str(kv[0])):
+        for n_l, (lit, bodies) in enumerate(sorted(by_lit.items(), key=lambda kv: str(kv[0]))):
+            core.progress(n_l, len(by_lit), f"Creating the QGIS 3D layers{suffix}")
             lyr = QgsVectorLayer(
                 "MultiPolygonZ?field=litho:string&field=zbot:double&field=ztop:double",
                 f"{lit}{suffix}", "memory")
@@ -431,18 +434,31 @@ def build_layers(solids, colors, group_name, edges=False, registry=None, volume=
                 f.setGeometry(QgsGeometry(mp))
                 f.setAttributes([lit, min(zs), max(zs)])
                 feats.append(f)
-            lyr.dataProvider().addFeatures(feats)
+            ok, _added = lyr.dataProvider().addFeatures(feats)
+            if not ok:
+                core.log_warning(f"3D layer '{lit}' could not be filled (the provider refused the features)")
             lyr.updateExtents()
             e = _style_layer(lyr, colors.get(lit, QColor(128, 128, 128)), edges)
             state["err"] = state["err"] or e
             QgsProject.instance().addMapLayer(lyr, False)
+            made.append(lyr.id())
             group.addLayer(lyr)
             state["count"] += 1
             if registry is not None:
                 registry.setdefault(str(lit), []).append(lyr.id())
 
-    add(solids or [], " - panels" if volume else "")
-    add(volume or [], " - volume")
+    try:
+        add(solids or [], " - panels" if volume else "")
+        add(volume or [], " - volume")
+    except core.Cancelled:                 # discard what has been made so far
+        QgsProject.instance().removeMapLayers(made)
+        for lit in list((registry or {})):
+            registry[lit] = [lid for lid in registry[lit] if lid not in made]
+            if not registry[lit]:
+                del registry[lit]
+        if not group.children():
+            root.removeChildNode(group)
+        raise
     return state["count"], len(solids or []) + len(volume or []), state["err"]
 
 
@@ -479,7 +495,9 @@ def delaunay_triangles(pts):
     def in_circle(p, t):
         (ax, ay), (bx, by), (cx, cy) = P[t[0]], P[t[1]], P[t[2]]
         d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
-        if abs(d) < 1e-12:
+        # degenerate (collinear) triangle: the threshold scales with the size of the triangle
+        if abs(d) < 1e-12 * ((ax - bx) ** 2 + (ay - by) ** 2 + (bx - cx) ** 2 + (by - cy) ** 2
+                             + 1e-300):
             return False
         ux = ((ax * ax + ay * ay) * (by - cy) + (bx * bx + by * by) * (cy - ay)
               + (cx * cx + cy * cy) * (ay - by)) / d
@@ -491,8 +509,12 @@ def delaunay_triangles(pts):
         return (p[0] - ux) ** 2 + (p[1] - uy) ** 2 < r2 * (1.0 - 1e-12)
 
     tris = [(n, n + 1, n + 2)]
+    skipped = 0
     for i in range(n):
         bad = [t for t in tris if in_circle(P[i], t)]
+        if not bad:                              # rounding on a degenerate set: the point is left out
+            skipped += 1
+            continue
         cnt = {}
         for t in bad:
             for e in ((t[0], t[1]), (t[1], t[2]), (t[2], t[0])):
@@ -500,6 +522,9 @@ def delaunay_triangles(pts):
                 cnt[k] = cnt.get(k, 0) + 1
         tris = [t for t in tris if t not in bad]
         tris += [(e[0], e[1], i) for e, c in cnt.items() if c == 1]
+    if skipped:
+        core.log_warning(f"Triangulation: {skipped} point(s) could not be inserted "
+                         "(degenerate geometry) and were left out")
     return [t for t in tris if max(t) < n]
 
 
@@ -580,7 +605,7 @@ def _neighbour_edges(bhs, mode="grid", maxlen=0.0):
             sector = int(((math.atan2(dy, dx) - theta + math.pi / 4) % (2 * math.pi)) // (math.pi / 2))
             if sector not in best or d < best[sector][0]:
                 best[sector] = (d, j)
-        for d, j in best.values():
+        for _d, j in best.values():
             edges.add((min(i, j), max(i, j)))
     return sorted(edges)
 
@@ -702,7 +727,13 @@ def _clip_convex(poly, tri):
             if (s1 >= 0) != (s2 >= 0):
                 t = s1 / (s1 - s2)
                 out.append((p1[0] + (p2[0] - p1[0]) * t, p1[1] + (p2[1] - p1[1]) * t))
-    return out
+    res = []                                  # a vertex on the clipping line can appear twice
+    for p in out:
+        if not res or abs(p[0] - res[-1][0]) > 1e-12 or abs(p[1] - res[-1][1]) > 1e-12:
+            res.append(p)
+    if len(res) > 1 and abs(res[0][0] - res[-1][0]) <= 1e-12 and abs(res[0][1] - res[-1][1]) <= 1e-12:
+        res.pop()
+    return res
 
 
 def fill_between_sections(bhs, edge_of, dz=2.0, cell=0.0, maxlen=0.0, dem=None, max_columns=30000):
@@ -740,7 +771,8 @@ def _fill_between_sections(bhs, edge_of, dz=2.0, cell=0.0, maxlen=0.0, dem=None,
         cell = max(_median(lens) / 8.0, 0.5)
     out = []
     ncol = 0
-    for t in tris:
+    for n_t, t in enumerate(tris):
+        core.progress(n_t, len(tris), "Filling the space between the panels")
         idx = list(t)
         A, B, C = (pts[k] for k in idx)
         det = (B[0] - A[0]) * (C[1] - A[1]) - (B[1] - A[1]) * (C[0] - A[0])
@@ -797,7 +829,7 @@ def _fill_between_sections(bhs, edge_of, dz=2.0, cell=0.0, maxlen=0.0, dem=None,
                 if dem is not None:
                     g = dem(cx, cy)
                 gz = sum(w * b.z for w, b in zip(w3, bh3))
-                if g is None:
+                if g is None or not math.isfinite(g):      # NoData may come as NaN / Inf
                     g = gz
                 # the panels are shifted with the terrain (fence_solids), bottom included: the bottom
                 # of the column follows by the same offset, or there are gaps / cut-offs under hills
@@ -920,7 +952,7 @@ def _fill_smooth(bhs, edge_of, dz=2.0, cell=0.0, maxlen=0.0, dem=None, max_solid
     n = max(1, int(math.ceil(longest / cell)))
     if len(tris) * n * n > MAX_SMOOTH_CELLS:       # before any loop: a tiny cell would freeze QGIS
         raise ValueError(f"The mesh would have about {len(tris) * n * n:,} cells - increase the "
-                         "mesh size (the limit is {:,}).".format(MAX_SMOOTH_CELLS))
+                         f"mesh size (the limit is {MAX_SMOOTH_CELLS:,}).")
     cache = {}              # node position -> (x, y, {lithology: [(top, bottom), ...]}, g, zbot)
     out = []
 
@@ -930,7 +962,7 @@ def _fill_smooth(bhs, edge_of, dz=2.0, cell=0.0, maxlen=0.0, dem=None, max_solid
             return cache[key]
         gz = sum(w * b.z for w, b in zip(w3, bh3))
         g = dem(x, y) if dem is not None else None
-        if g is None:
+        if g is None or not math.isfinite(g):          # NoData may come as NaN / Inf
             g = gz
         # the panels follow the terrain including their bottom edge: so does the volume
         zbot = sum(w * b.z_at(b.depth) for w, b in zip(w3, bh3)) + (g - gz)
@@ -956,7 +988,8 @@ def _fill_smooth(bhs, edge_of, dz=2.0, cell=0.0, maxlen=0.0, dem=None, max_solid
             raise ValueError("The interpolated volume would contain too many bodies - "
                              "increase the mesh size of the volume.")
 
-    for t in tris:
+    for n_t, t in enumerate(tris):
+        core.progress(n_t, len(tris), "Interpolating the smooth layers between the panels")
         idx = list(t)
         A, B, C = (pts[k] for k in idx)
         det = (B[0] - A[0]) * (C[1] - A[1]) - (B[1] - A[1]) * (C[0] - A[0])
@@ -1209,12 +1242,13 @@ def smooth_model(boreholes, cell=0.0, dz=2.0, mode="elevation", k=4, maxdist=0.0
             if (i, j) not in ok:
                 x, y = x0 + i * cell, y0 + j * cell
                 ok[(i, j)] = (maxdist <= 0
-                              or min(math.hypot(b.x - x, b.y - y) for b in bhs) <= maxdist)
+                              or min(_plan_dist(b, x, y) for b in bhs) <= maxdist)
             return ok[(i, j)]
 
         def node(i, j):
             return column(x0 + i * cell, y0 + j * cell)
         for i in range(nx):
+            core.progress(i, nx, "Full model - interpolating the layers")
             for j in range(ny):
                 if not (valid(i, j) and valid(i + 1, j) and valid(i + 1, j + 1) and valid(i, j + 1)):
                     continue
@@ -1242,7 +1276,8 @@ def smooth_model(boreholes, cell=0.0, dz=2.0, mode="elevation", k=4, maxdist=0.0
             raise ValueError(f"The mesh would have about {est:,} cells - increase the mesh size "
                              f"(the limit is {MAX_SMOOTH_CELLS:,}).")
         n_all = max(1, int(math.ceil(longest / cell)))   # ONE division for the whole mesh
-        for t in tris:
+        for n_t, t in enumerate(tris):
+            core.progress(n_t, len(tris), "Full model - interpolating the layers")
             idx = list(t)
             A, B, C = (pts[q] for q in idx)
             det = (B[0] - A[0]) * (C[1] - A[1]) - (B[1] - A[1]) * (C[0] - A[0])
@@ -1330,7 +1365,8 @@ def network_solids(bhs, edges, make_geo, width=1.0, step=5.0, dz=2.0, dem=None,
             cache[(i, j)] = (geo, shift, L)
         return cache[(i, j)]
 
-    for i, j in edges:
+    for n_e, (i, j) in enumerate(edges):
+        core.progress(n_e, len(edges), "Fence panels - correlating the sections")
         A, B = bhs[i], bhs[j]
         geo, shift, L = edge_of(i, j)
         if geo is None:

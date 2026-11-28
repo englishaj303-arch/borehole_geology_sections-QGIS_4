@@ -32,7 +32,11 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--panel);color:var
 body.noside #side,body.noside #split{display:none}
 #title{font-weight:600;font-size:13px;margin:0 2px 6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 fieldset{border:1px solid var(--line);border-radius:5px;margin:0 0 8px;padding:4px 8px 8px;background:var(--box)}
-legend{padding:0 4px;font-weight:600;font-size:11.5px}
+legend{padding:0 4px;font-weight:600;font-size:11.5px;cursor:pointer;user-select:none}
+legend::before{content:"\25BE\00a0"}                      /* a section folds away when its title is clicked */
+fieldset.closed>legend::before{content:"\25B8\00a0"}
+fieldset.closed{padding-bottom:3px}
+fieldset.closed>:not(legend){display:none}
 button,select,input{font:inherit;color:inherit}
 button{background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:2px 8px;cursor:pointer}
 button:hover{border-color:var(--accent);color:var(--accent)}
@@ -83,6 +87,8 @@ select{background:var(--box);border:1px solid var(--line);border-radius:4px;padd
   <aside id="side">
     <div id="title">3D model</div>
 
+    <fieldset id="gfs"><legend>Models</legend><div id="groups"></div></fieldset>
+
     <fieldset><legend>View</legend>
       <div class="btns" style="margin-top:2px">
         <button data-v="fit">Fit</button><button data-v="iso">3D</button><button data-v="top">Top</button>
@@ -110,16 +116,14 @@ select{background:var(--box);border:1px solid var(--line);border-radius:4px;padd
       </div>
     </fieldset>
 
-    <fieldset><legend>Opacity of layers</legend>
+    <fieldset class="closed"><legend>Opacity of layers</legend>
       <div id="opinfo"></div>
       <div class="row"><label for="op">Opacity</label><input id="op" type="range" min="0" max="100" step="5" value="100"><span class="val" id="opv">100%</span></div>
       <div class="btns"><button id="opreset">Selected: opaque</button><button id="opall">All layers: opaque</button></div>
       <div class="hint">The slider changes the selected layers (all layers when nothing is selected).</div>
     </fieldset>
 
-    <fieldset id="gfs"><legend>Models</legend><div id="groups"></div></fieldset>
-
-    <fieldset><legend>Section plane (cut)</legend>
+    <fieldset class="closed"><legend>Section plane (cut)</legend>
       <div class="row"><label for="cax">Cut along</label>
         <select id="cax"><option value="-1">Off</option><option value="0">X (east - west)</option>
         <option value="1">Y (north - south)</option><option value="2">Z (horizontal)</option></select></div>
@@ -127,9 +131,11 @@ select{background:var(--box);border:1px solid var(--line);border-radius:4px;padd
       <label class="chk"><input type="checkbox" id="cflip"> Keep the other side</label>
     </fieldset>
 
-    <fieldset id="ffs"><legend>Faults</legend>
+    <fieldset id="ffs" class="closed"><legend>Faults</legend>
       <div class="fl" id="flist"></div>
       <div class="btns"><button id="fadd">Add fault</button><button id="fdup">Duplicate</button><button id="fdel">Delete</button></div>
+      <div class="btns"><button id="fexp" title="Save the faults to a JSON file (they are lost when the page is closed)">Export faults</button><button id="fimp" title="Add the faults of a JSON file">Import faults</button></div>
+      <input id="ffile" type="file" accept=".json,application/json" hidden>
       <div id="fform" class="off">
         <div class="row"><label for="fname">Name</label><input id="fname" type="text" maxlength="60"></div>
         <div class="row"><label for="fmode">Position by</label>
@@ -159,13 +165,13 @@ select{background:var(--box);border:1px solid var(--line);border-radius:4px;padd
       <div class="hint">The fault is a plane through the position at the top elevation, dipping towards the dip direction (azimuth, 0 = N, 90 = E; dip 90 = vertical). Length is measured along the strike. The plane is only drawn; the layers are not displaced.</div>
     </fieldset>
 
-    <fieldset><legend>Boreholes</legend>
+    <fieldset class="closed"><legend>Boreholes</legend>
       <div class="row"><label for="bhm">Traces</label>
         <select id="bhm"><option value="2">On top</option><option value="1">Normal</option><option value="0">Hidden</option></select></div>
       <label class="chk"><input type="checkbox" id="bhl" checked> Names</label>
     </fieldset>
 
-    <fieldset><legend>Export</legend>
+    <fieldset class="closed"><legend>Export</legend>
       <div class="btns" style="margin-top:2px"><button id="shot">Save PNG</button></div>
       <div class="hint">Left button: rotate &middot; right button / Shift: pan &middot; wheel: zoom &middot;
         double-click: centre on the point &middot; F: fit, T: top.</div>
@@ -173,7 +179,7 @@ select{background:var(--box);border:1px solid var(--line);border-radius:4px;padd
   </aside>
 </div>
 <script>
-const FAULTS_INIT = /*FAULTS_JSON_START*/[]/*FAULTS_JSON_END*/;
+const FAULTS_INIT = [];
 const FAULT_KEEP = '__borehole_faults__:';
 const SCENE = /*SCENE_JSON*/null;
 (function () {
@@ -198,9 +204,10 @@ canvas.addEventListener('webglcontextlost', ev => {
   fail('The graphics context was lost (GPU reset or out of memory). Trying to restore it - if nothing happens reload the page (F5) or open the viewer in a web browser.');
 });
 // After the browser restores the context all buffers, textures and shaders are empty: the page is
-// built again from its own data; the faults the user added are carried over in window.name.
+// built again from its own data; the faults the user added are carried over in sessionStorage.
 canvas.addEventListener('webglcontextrestored', () => {
-  try { window.name = FAULT_KEEP + JSON.stringify(window.__getFaults ? window.__getFaults() : []); } catch (e) { window.name = ''; }
+  // sessionStorage (this tab and this file only), not window.name, which would follow the tab to other sites
+  try { sessionStorage.setItem(FAULT_KEEP, JSON.stringify(window.__getFaults ? window.__getFaults() : [])); } catch (e) { /* the faults of the file are kept */ }
   location.reload();
 });
 $('title').textContent = S.title || '3D model';
@@ -273,7 +280,7 @@ void main(){
 const FS = `#version 300 es
 precision highp float;
 in vec3 vWorld; in vec3 vPosV; in vec3 vWS;
-uniform mediump sampler2DArray uTex; uniform float uTexLayer; uniform float uTexScale; uniform float uTexAsp;
+uniform mediump sampler2DArray uTex; uniform float uTexLayer; uniform float uTexScale; uniform float uTexAsp; uniform float uTexZ; uniform vec3 uTexLine;
 uniform vec3 uColor; uniform float uAlpha; uniform int uMode; uniform vec2 uId;
 uniform int uClipAxis; uniform float uClipPos; uniform float uClipSign;
 layout(location=0) out vec4 o0;
@@ -313,15 +320,21 @@ void main(){
     float tl = length(t);
     t = tl > 1e-4 ? t / tl : vec2(1.0, 0.0);
     if (t.x < -1e-3 || (abs(t.x) <= 1e-3 && t.y < 0.0)) t = -t;
-    bool plan = abs(wn.z) > 0.7;
+    // Everything that is not steep (slope under about 72 degrees, tops AND undersides, also the sloping
+    // surfaces of the full model) gets the pattern from above: it lies horizontally and keeps one
+    // direction.  Mapped "along the face", the pattern would turn with every bend of a curved surface.
+    bool plan = abs(wn.z) > 0.3;
     vec2 uv = plan ? vWorld.xy : vec2(dot(vWorld.xy, t), vWorld.z);
     // explicit derivatives of the chosen mapping: no jump of uv between the neighbouring pixels of a
     // top / wall edge can select the coarsest mip level (dark line along the edge)
-    vec2 sc = uTexScale * vec2(uTexAsp, 1.0);
+    // size of one tile in metres: square on the plan; on a wall the vertical side is 1 / (vertical
+    // scale) of the horizontal one, so the pattern looks undistorted (square on the screen) at any
+    // vertical scale - as in the 2D sections
+    vec2 sc = uTexScale * vec2(uTexAsp, plan ? 1.0 : uTexZ);
     vec2 gx = (plan ? dWx.xy : vec2(dot(dWx.xy, t), dWx.z)) / sc;
     vec2 gy = (plan ? dWy.xy : vec2(dot(dWy.xy, t), dWy.z)) / sc;
     float a = textureGrad(uTex, vec3(uv / sc, uTexLayer), gx, gy).a;
-    col = mix(col, vec3(0.04), a * 0.9);
+    col = mix(col, uTexLine, a * 0.9);        // dark lines, or light ones on a dark colour (lightLines)
   }
   o0 = vec4(col * min(l, 1.15), uAlpha);
   o1 = vec4(0.0);
@@ -341,7 +354,7 @@ try {
   if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
 } catch (e) { fail('Shader error: ' + e.message); return; }
 const U = {};
-['uV', 'uP', 'uZs', 'uColor', 'uAlpha', 'uMode', 'uId', 'uClipAxis', 'uClipPos', 'uClipSign', 'uTex', 'uTexLayer', 'uTexScale', 'uTexAsp']
+['uV', 'uP', 'uZs', 'uColor', 'uAlpha', 'uMode', 'uId', 'uClipAxis', 'uClipPos', 'uClipSign', 'uTex', 'uTexLayer', 'uTexScale', 'uTexAsp', 'uTexZ', 'uTexLine']
   .forEach(n => U[n] = gl.getUniformLocation(prog, n));
 
 // ------------------------------------------------------------------ data
@@ -400,7 +413,9 @@ function niceStep(range) {
   return (f < 1.5 ? 1 : f < 3.5 ? 2 : f < 7.5 ? 5 : 10) * p;
 }
 const gstep = niceStep(horiz);
-const texBase = niceStep(horiz * 1.2);
+// one tile is about 1/20 of the model width (the 2D sections draw it about 2 cm on a 30 cm drawing);
+// the Texture size slider changes it from 20 % to 400 %
+const texBase = niceStep(horiz * 0.4);
 let gridVao, gridCount;
 {
   const pad = horiz * 0.04, x0 = Math.floor((bmin[0] - pad) / gstep) * gstep, x1 = Math.ceil((bmax[0] + pad) / gstep) * gstep;
@@ -429,7 +444,7 @@ let texArr = gl.createTexture();
   const T = S.tex || [], N = 256;
   gl.bindTexture(gl.TEXTURE_2D_ARRAY, texArr);
   gl.texStorage3D(gl.TEXTURE_2D_ARRAY, T.length ? 9 : 1, gl.RGBA8, T.length ? N : 1, T.length ? N : 1, Math.max(T.length, 1));
-  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, T.length ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);   // no tiles: one level only
   gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.REPEAT);
   gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.REPEAT);
@@ -493,6 +508,13 @@ function updateMatrices() {
     P = persp(cam.fov, asp, Math.max(cam.dist * 0.01, R * 0.002), cam.dist + 3 * R);
   }
 }
+// colour of the hatching lines: light on a dark layer colour, dark otherwise (the same rule and limit
+// as patterns.line_is_light in patterns.py - change both together)
+const TEX_DARK = [0.04, 0.04, 0.04], TEX_LIGHT = [246 / 255, 240 / 255, 220 / 255], LIGHT_BELOW = 0.12;
+function lightLines(c) {                        // c = [r, g, b] 0..1
+  const lin = v => v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  return 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]) < LIGHT_BELOW;
+}
 function hex(c) { const n = parseInt(c.slice(1), 16); return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255]; }
 function clipUniforms() {
   const ax = st.clipAxis;
@@ -507,6 +529,7 @@ function visible(m) { return st.vis[m.litho] && st.gvis[m.group] !== false && st
 
 // ------------------------------------------------------------------ picking target
 let fbo = null, fbTex0 = null, fbTex1 = null, fbDepth = null, fbW = 0, fbH = 0;
+let fboOk = true;
 function ensureFbo() {
   if (fbo && fbW === canvas.width && fbH === canvas.height) return;
   if (fbo) { gl.deleteFramebuffer(fbo); gl.deleteTexture(fbTex0); gl.deleteTexture(fbTex1); gl.deleteRenderbuffer(fbDepth); }
@@ -521,6 +544,7 @@ function ensureFbo() {
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, fbTex0, 0);
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, fbTex1, 0);
   gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, fbDepth);
+  fboOk = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;   // some drivers refuse it
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 }
 
@@ -530,7 +554,7 @@ function setCommon() {
   gl.useProgram(prog);
   gl.uniformMatrix4fv(U.uV, false, V); gl.uniformMatrix4fv(U.uP, false, P); gl.uniform1f(U.uZs, st.zs);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D_ARRAY, texArr);
-  gl.uniform1i(U.uTex, 0); gl.uniform1f(U.uTexScale, texBase * st.texSize / 100);
+  gl.uniform1i(U.uTex, 0); gl.uniform1f(U.uTexScale, texBase * st.texSize / 100); gl.uniform1f(U.uTexZ, 1.0 / st.zs);
 }
 // A lithology is ONE mesh, so sorting whole meshes by their centre draws far parts of a layer
 // over near ones.  For transparent drawing every mesh is therefore cut (once) into spatial
@@ -563,7 +587,8 @@ function drawMeshes(mode) {
   const list = meshes.filter(visible);
   gl.uniform1i(U.uMode, mode); clipUniforms();
   const one = (m, ch) => {
-    gl.uniform3fv(U.uColor, hex(colors[m.litho]));
+    const mc = hex(colors[m.litho]);
+    gl.uniform3fv(U.uColor, mc); gl.uniform3fv(U.uTexLine, lightLines(mc) ? TEX_LIGHT : TEX_DARK);
     gl.uniform1f(U.uTexLayer, st.tex ? m.tex : -1); gl.uniform1f(U.uTexAsp, m.asp);
     gl.uniform2f(U.uId, (m.id & 255) / 255, (m.id >> 8) / 255);
     gl.bindVertexArray(ch ? ch.vao : m.vaoT); gl.drawElements(gl.TRIANGLES, ch ? ch.n : m.nT, gl.UNSIGNED_INT, 0);
@@ -710,6 +735,7 @@ function pick(px, py) {
   // px, py in canvas (device) pixels, origin top-left; returns {m, p:[x,y,z]} or null
   if (canvas.width <= 0 || canvas.height <= 0) return null;   // minimized window: no 0x0 framebuffer
   ensureFbo(); updateMatrices();
+  if (!fboOk) return null;                                    // the picking buffer is not usable
   const x = Math.floor(px), y = canvas.height - 1 - Math.floor(py);
   if (x < 0 || y < 0 || x >= canvas.width || y >= canvas.height) return null;
   gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
@@ -753,7 +779,7 @@ canvas.addEventListener('pointerdown', e => {
   drag = {x: e.clientX, y: e.clientY, pan: e.button === 2 || e.button === 1 || e.shiftKey || e.ctrlKey, moved: 0};
 });
 canvas.addEventListener('pointerup', e => {
-  const d = drag; drag = null; try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
+  const d = drag; drag = null; try { canvas.releasePointerCapture(e.pointerId); } catch (_) { /* already released */ }
   if (d && !d.pan && d.moved < 4) {                // a click (no drag) selects the layer under the cursor
     const r = canvas.getBoundingClientRect(), k = dpr();
     const hit = pick((e.clientX - r.left) * k, (e.clientY - r.top) * k);
@@ -800,7 +826,7 @@ setInterval(() => {
 
 // ------------------------------------------------------------------ panel
 const body = document.body;
-$('ptoggle').onclick = () => { body.classList.toggle('noside'); $('ptoggle').innerHTML = body.classList.contains('noside') ? '&#9666; Panel' : 'Panel &#9656;'; dirty(); };
+$('ptoggle').onclick = () => { body.classList.toggle('noside'); $('ptoggle').textContent = body.classList.contains('noside') ? '\u25c2 Panel' : 'Panel \u25b8'; dirty(); };
 (function () {                                           // drag the splitter to resize the panel
   const split = $('split'), side = $('side'); let sx = null, sw = 0;
   split.addEventListener('pointerdown', e => { sx = e.clientX; sw = side.offsetWidth; split.setPointerCapture(e.pointerId); });
@@ -846,6 +872,11 @@ if (!traces.length) { $('bhm').disabled = true; $('bhl').disabled = true; }
 // models (groups)
 const gbox = $('groups');
 if ((S.groups || []).length <= 1) $('gfs').style.display = 'none';
+document.querySelectorAll('#side fieldset > legend').forEach(lg => {      // fold-away sections
+  const fs = lg.parentNode, flip = () => fs.classList.toggle('closed');
+  lg.tabIndex = 0; lg.onclick = flip;
+  lg.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flip(); } };
+});
 (S.groups || []).forEach(g => {
   const l = document.createElement('label'); l.className = 'chk';
   const c = document.createElement('input'); c.type = 'checkbox'; c.checked = true;
@@ -892,7 +923,7 @@ function syncRows() {
   const ref = t ? st.op[t[0]] : (order.length ? st.op[order[0]] : 1);
   $('op').value = Math.round(ref * 100); $('opv').textContent = Math.round(ref * 100) + '%';
 }
-function setSel(list) { st.sel = list.slice(); syncRows(); }
+function setSel(list) { st.sel = list.slice(); if (!st.sel.length) lastClicked = null; syncRows(); }
 function selectLayer(l, add) {
   if (add) { const i = st.sel.indexOf(l); if (i >= 0) st.sel.splice(i, 1); else st.sel.push(l); setSel(st.sel); }
   else setSel([l]);
@@ -963,7 +994,7 @@ function faultPoint(f) {                      // [x, y] of the fault on the surf
   const x = f.x - ORG[0], y = f.y - ORG[1];
   return [x, y, surfaceZ(x, y)];
 }
-const surfCache = new Map();
+const surfCache = new Map();                    // z of the surface by (x, y); cleared when it grows (see surfaceZ)
 function surfaceZ(x, y) {                     // highest model point above (x, y); the nearest vertex's Z outside the model
   const key = x + ',' + y; if (surfCache.has(key)) return surfCache.get(key);
   let best = -Infinity, nz = bmax[2], nd = Infinity;
@@ -972,7 +1003,7 @@ function surfaceZ(x, y) {                     // highest model point above (x, y
     for (let k = 0; k + 2 < T.length; k += 3) {
       const a = 3 * T[k], b = 3 * T[k + 1], c = 3 * T[k + 2];
       const ax = P[a], ay = P[a + 1], bx = P[b], by = P[b + 1], cx = P[c], cy = P[c + 1];
-      for (const q of [a, b, c]) { const d = (P[q] - x) * (P[q] - x) + (P[q + 1] - y) * (P[q + 1] - y); if (d < nd) { nd = d; nz = P[q + 2]; } }
+      for (const q of [a, b, c]) { const d = (P[q] - x) * (P[q] - x) + (P[q + 1] - y) * (P[q + 1] - y); if (d < nd - 1e-9 || (Math.abs(d - nd) <= 1e-9 && P[q + 2] > nz)) { nd = d; nz = P[q + 2]; } }
       const det = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
       if (Math.abs(det) < 1e-12) continue;                       // vertical or degenerate in plan view
       const l1 = ((by - cy) * (x - cx) + (cx - bx) * (y - cy)) / det;
@@ -983,6 +1014,7 @@ function surfaceZ(x, y) {                     // highest model point above (x, y
     }
   }
   const z = isFinite(best) ? best : nz;
+  if (surfCache.size >= 2000) surfCache.clear();     // dragging a fault would otherwise fill it endlessly
   surfCache.set(key, z); return z;
 }
 function faultGeom(f) {
@@ -1072,7 +1104,7 @@ function refreshDerived() {                        // texts and computed values 
   $('falv').textContent = f ? Math.round(f.alpha * 100) + '%' : '';
   if (!f) { $('fdist').textContent = ''; $('fstrike').textContent = ''; return; }
   const g = faultGeom(f);
-  $('fstrike').textContent = 'Strike ' + String(Math.round((f.dipdir + 270) % 360)).padStart(3, '0') + '\u00b0' +
+  $('fstrike').textContent = 'Strike ' + String(Math.round((f.dipdir + 270) % 360) % 360).padStart(3, '0') + '\u00b0' +
     (g ? '  \u2022  width down the dip ' + r1(g.w, 1) + ' m' : '');
   if (f.mode === 'bh') {
     const A = bhPoint(f.a), B = bhPoint(f.b);
@@ -1098,7 +1130,7 @@ function toForm() {
   const bh = f.mode === 'bh';
   $('fbh').style.display = bh ? '' : 'none'; $('fxy').style.display = bh ? 'none' : '';
   $('fdq').style.display = bh ? '' : 'none';
-  $('fatopl').textContent = bh ? 'Top at ground level (between the boreholes)' : 'Top at the top of the model';
+  $('fatopl').textContent = bh ? 'Top at ground level (between the boreholes)' : 'Top at the model surface (terrain)';
   $('ftop').disabled = f.autoTop; $('fdep').disabled = f.toBottom;
   refreshDerived();
 }
@@ -1126,7 +1158,7 @@ function addFault(src) {
   faults.push(f); fSel = f.id; rebuildFaultGl(); refreshList(); toForm();
 }
 $('fadd').onclick = () => addFault();
-$('fdup').onclick = () => { const f = curFault(); if (f) { const c = Object.assign({}, f); c.name = f.name + ' (copy)'; c.pos = Math.min(100, f.pos + 5); if (f.mode === 'xy') { const st = Math.max(1, Math.round(0.03 * Math.max(bmax[0] - bmin[0], bmax[1] - bmin[1]))); c.x = f.x + st; c.y = f.y + st; } addFault(c); } };
+$('fdup').onclick = () => { const f = curFault(); if (f) { const c = Object.assign({}, f); c.name = f.name + ' (copy)'; c.pos = Math.min(100, f.pos + 5); if (f.mode === 'xy') { const off = Math.max(1, Math.round(0.03 * Math.max(bmax[0] - bmin[0], bmax[1] - bmin[1]))); c.x = f.x + off; c.y = f.y + off; } addFault(c); } };
 $('fdel').onclick = () => {
   const i = faults.findIndex(f => f.id === fSel); if (i < 0) return;
   faults.splice(i, 1); fSel = faults.length ? faults[Math.min(i, faults.length - 1)].id : null;
@@ -1138,7 +1170,11 @@ $('fname').oninput = onForm(f => { f.name = $('fname').value.slice(0, 60); });  
 $('fname').onchange = onForm(f => { if (!f.name.trim()) { f.name = 'Fault ' + f.id; $('fname').value = f.name; } });
 $('fmode').onchange = onForm(f => {
   const m = $('fmode').value === 'xy' || traces.length < 2 ? 'xy' : 'bh';
-  if (m === 'xy' && f.mode === 'bh') { const P = faultPoint(f); if (P) { f.x = P[0] + ORG[0]; f.y = P[1] + ORG[1]; } }
+  if (m === 'xy' && f.mode === 'bh') {
+    const P = faultPoint(f);
+    if (P && isFinite(P[0]) && isFinite(P[1])) { f.x = P[0] + ORG[0]; f.y = P[1] + ORG[1]; }
+    else { f.x = (bmin[0] + bmax[0]) / 2 + ORG[0]; f.y = (bmin[1] + bmax[1]) / 2 + ORG[1]; }   // the middle of the model
+  }
   f.mode = m; toForm();
 });
 $('fa').onchange = onForm(f => { f.a = parseInt($('fa').value) || 0; });
@@ -1169,12 +1205,43 @@ $('flab').onchange = e => { st.fLabels = e.target.checked; dirty(); };
 window.__getFaults = () => faults.map(f => ({name: f.name, vis: f.vis, mode: f.mode, a: f.a, b: f.b, pos: f.pos, x: f.x, y: f.y,
   dipdir: f.dipdir, dip: f.dip, len: f.len, autoTop: f.autoTop, top: f.top, toBottom: f.toBottom, depth: f.depth, color: f.color, alpha: f.alpha}));
 window.__faults = {faults, faultGeom, normFault, addFault};
+
+// faults to a JSON file and back: a page opened in a web browser cannot save itself, so the faults
+// would be lost with the tab; the file is also a way to carry them to another model
+$('fexp').onclick = () => {
+  const data = {format: 'borehole-geology-faults', version: 1, faults: window.__getFaults()};
+  const blob = new Blob([JSON.stringify(data, null, 1)], {type: 'application/json'});
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+  a.download = ((S.title || 'model3d').replace(/[^\w\-]+/g, '_')) + '_faults.json';
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+};
+$('fimp').onclick = () => $('ffile').click();
+$('ffile').onchange = e => {
+  const file = e.target.files && e.target.files[0]; e.target.value = '';       // the same file can be chosen again
+  if (!file) return;
+  if (file.size > 2e6) { alert('The file is too large for a list of faults (more than 2 MB).'); return; }
+  const rd = new FileReader();
+  rd.onerror = () => alert('The file could not be read.');
+  rd.onload = () => {
+    let list = null;
+    try { const d = JSON.parse(String(rd.result)); list = Array.isArray(d) ? d : (d && d.faults); } catch (err) { list = null; }
+    if (!Array.isArray(list)) { alert('This is not a file of faults (expected the output of \u201cExport faults\u201d).'); return; }
+    const room = Math.max(0, 200 - faults.length), take = list.filter(r => r && typeof r === 'object').slice(0, room);
+    take.forEach(r => addFault(r));                                           // addFault checks every value (normFault)
+    if (take.length < list.length) alert('Imported ' + take.length + ' of ' + list.length + ' faults (at most 200 faults, others were skipped).');
+  };
+  rd.readAsText(file);
+};
 fillBoreholeSelects();
 $('fmode').options[0].disabled = traces.length < 2;      // between boreholes needs two of them
 let faultsStart = Array.isArray(FAULTS_INIT) ? FAULTS_INIT : [];
-if (typeof window.name === 'string' && window.name.indexOf(FAULT_KEEP) === 0) {        // page rebuilt after a lost WebGL context
-  try { const k = JSON.parse(window.name.slice(FAULT_KEEP.length)); if (Array.isArray(k)) faultsStart = k; } catch (e) { /* keep the faults of the file */ }
-  window.name = '';
+{        // page rebuilt after a lost WebGL context
+  try {
+    const raw = sessionStorage.getItem(FAULT_KEEP);
+    sessionStorage.removeItem(FAULT_KEEP);
+    const k = raw ? JSON.parse(raw) : null;
+    if (Array.isArray(k)) faultsStart = k;
+  } catch (e) { /* keep the faults of the file */ }
 }
 faultsStart.slice(0, 200).forEach(r => faults.push(normFault(r)));
 fSel = faults.length ? faults[0].id : null;

@@ -1,4 +1,4 @@
-from qgis.PyQt.QtCore import Qt, QEvent, QRectF, QSize, QSortFilterProxyModel, QTimer, pyqtSignal
+from qgis.PyQt.QtCore import Qt, QEvent, QEventLoop, QRectF, QSize, QSortFilterProxyModel, QTimer, pyqtSignal
 from qgis.PyQt.QtGui import (QColor, QGuiApplication, QIcon, QImage, QPainter, QPdfWriter,
                              QStandardItem, QStandardItemModel,
                              QPageSize, QPageLayout, QPixmap)
@@ -8,7 +8,7 @@ from qgis.PyQt.QtWidgets import (
     QComboBox, QCheckBox, QPushButton, QLabel, QPlainTextEdit, QTableWidget,
     QTableWidgetItem, QHeaderView, QDoubleSpinBox, QGraphicsView, QFileDialog,
     QMessageBox, QSplitter, QSpinBox, QScrollArea, QFrame, QListWidget, QListWidgetItem,
-    QApplication, QInputDialog, QLineEdit, QListView,
+    QApplication, QInputDialog, QLineEdit, QListView, QProgressDialog,
 )
 from qgis.core import (
     Qgis, QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsCsException, QgsGeometry,
@@ -16,12 +16,20 @@ from qgis.core import (
 )
 from qgis.gui import QgsColorButton, QgsFileWidget, QgsMapTool, QgsRubberBand
 
+try:
+    from qgis.gui import QgsCollapsibleGroupBox
+except ImportError:                     # not expected; the groups are then plain boxes
+    QgsCollapsibleGroupBox = None
+
 import contextlib
 import os
 import math
+import time
 from dataclasses import replace
 
 from . import core, logs, model3d, patterns, viewer3d, viewer3d_window
+from . import edits as _edits
+from .section_editor import SectionEditor
 
 
 @contextlib.contextmanager
@@ -32,6 +40,87 @@ def _busy():
         yield
     finally:
         QApplication.restoreOverrideCursor()
+
+
+def _fmt_time(seconds):
+    s = int(round(seconds))
+    return f"{s} s" if s < 60 else f"{s // 60} min {s % 60:02d} s"
+
+
+class _LongTask:
+    """Window with the progress of a long operation and a Cancel button (a wait cursor until it shows).
+
+    The loops of the model code report to it through core.progress(); Cancel or Esc makes the next report
+    raise core.Cancelled, which the caller catches to throw the unfinished result away.  The window
+    appears only when the operation lasts more than a moment."""
+
+    SHOW_AFTER = 0.8                  # seconds
+
+    def __init__(self, parent, title, first_step):
+        self.dlg = QProgressDialog(first_step, "Cancel", 0, 0, parent)
+        self.dlg.setWindowTitle(title)
+        self.dlg.setWindowModality(Qt.WindowModality.ApplicationModal)   # nothing else is clicked meanwhile
+        self.dlg.setMinimumDuration(2 ** 30)       # shown by this class, not by Qt's own timer
+        self.dlg.setAutoClose(False)
+        self.dlg.setAutoReset(False)
+        self.dlg.setMinimumWidth(460)
+        self.dlg.hide()
+        self.step, self.t0 = first_step, time.monotonic()
+        self.step_t0, self.last_ui = self.t0, 0.0
+        self.shown = self.determinate = False
+        self.cursor = False
+
+    def __enter__(self):
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        self.cursor = True
+        core.set_progress_hook(self._hook)
+        return self
+
+    def __exit__(self, *_exc):
+        core.set_progress_hook(None)
+        if self.cursor:
+            QApplication.restoreOverrideCursor()
+            self.cursor = False
+        self.dlg.close()
+        self.dlg.deleteLater()
+        return False                  # core.Cancelled and other exceptions go on to the caller
+
+    def _hook(self, done, total, text):
+        now = time.monotonic()
+        if text and text != self.step:
+            self.step, self.step_t0, self.last_ui = text, now, 0.0     # a new step is shown at once
+        if now - self.last_ui < 0.1:                                    # (the loops call very often)
+            return
+        self.last_ui = now
+        if not self.shown and now - self.t0 > self.SHOW_AFTER:
+            self.shown = True
+            if self.cursor:
+                QApplication.restoreOverrideCursor()
+                self.cursor = False
+            self.dlg.show()
+        if self.shown:
+            lines = [self.step]
+            if done is not None and total:
+                frac = min(1.0, max(0.0, done / total))
+                if not self.determinate:
+                    self.determinate = True
+                    self.dlg.setRange(0, 1000)
+                self.dlg.setValue(int(frac * 1000))
+                spent = now - self.step_t0
+                if frac > 0.03 and spent > 2.0:
+                    lines.append(f"This step: about {_fmt_time(spent * (1 - frac) / frac)} left")
+            elif self.determinate:
+                self.determinate = False
+                self.dlg.setRange(0, 0)
+            lines.append(f"Elapsed: {_fmt_time(now - self.t0)}")
+            lines.append("Please wait. Cancel stops the creation and discards what has been made so far.")
+            self.dlg.setLabelText("\n".join(lines))
+        if self.shown:
+            QApplication.processEvents()          # the window is modal: only it can be clicked
+        else:                                     # nothing is clicked before it shows (a second "Create")
+            QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+        if self.dlg.wasCanceled():
+            raise core.Cancelled()
 
 
 # ---------------------------------------------------------------- map tool
@@ -193,9 +282,68 @@ class SectionLineTool(QgsMapTool):
 
 # ------------------------------------------------------------ section view
 class _View(QGraphicsView):
+    """Section view: wheel = zoom; with an editing tool active the left button belongs to the
+    tool (SectionEditor) and the middle button pans."""
+    editor = None
+    _pan_last = None
+
     def wheelEvent(self, e):
         f = 1.15 if e.angleDelta().y() > 0 else 1 / 1.15
         self.scale(f, f)
+
+    def _tool(self):
+        return self.editor is not None and self.editor.tool_active()
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.MiddleButton:
+            self._pan_last = e.position()
+            self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
+            e.accept()
+            return
+        if self._tool():
+            if e.button() == Qt.MouseButton.RightButton:
+                self.editor.cancel()
+                e.accept()
+                return
+            if e.button() == Qt.MouseButton.LeftButton:
+                self.editor.press(self.mapToScene(e.position().toPoint()))
+                e.accept()
+                return
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self._pan_last is not None:
+            d = e.position() - self._pan_last
+            self._pan_last = e.position()
+            hb, vb = self.horizontalScrollBar(), self.verticalScrollBar()
+            hb.setValue(hb.value() - int(d.x()))
+            vb.setValue(vb.value() - int(d.y()))
+            e.accept()
+            return
+        if self._tool() and self.editor.dragging():
+            if not (e.buttons() & Qt.MouseButton.LeftButton):
+                self.editor.cancel()              # the release happened outside the window
+                e.accept()
+                return
+            self.editor.move(self.mapToScene(e.position().toPoint()))
+            e.accept()
+            return
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.MouseButton.MiddleButton and self._pan_last is not None:
+            self._pan_last = None
+            if self._tool():
+                self.viewport().setCursor(Qt.CursorShape.CrossCursor)
+            else:
+                self.viewport().unsetCursor()
+            e.accept()
+            return
+        if self._tool() and e.button() == Qt.MouseButton.LeftButton and self.editor.dragging():
+            self.editor.release(self.mapToScene(e.position().toPoint()))
+            e.accept()
+            return
+        super().mouseReleaseEvent(e)
 
 
 class SectionViewer(QDialog):
@@ -203,7 +351,10 @@ class SectionViewer(QDialog):
                  title="Geological cross section"):
         super().__init__(parent)
         self.setWindowTitle(title)
-        _fit_to_screen(self, 1550, 780)
+        editable = proj is not None and rebuild is not None and len(proj) > 1
+        # the window with the editing panel is wider: the panel needs ~620 px, the section
+        # keeps about the width it had
+        _fit_to_screen(self, 1900 if editable else 1550, 780, 0.97 if editable else 0.9)
         self.scene = scene
         self.rebuild = rebuild
         self.view = _View(scene)
@@ -216,6 +367,8 @@ class SectionViewer(QDialog):
         split.addWidget(self.view)
         self.panel = None
         self.btn_regen = None
+        self.editor = None
+        self.applied_faults = None                # the faults of the last (re)generation
         self._strat0 = strat0
         if proj is not None and rebuild is not None and len(proj) > 1:
             side = QWidget()
@@ -232,15 +385,25 @@ class SectionViewer(QDialog):
             sl.addWidget(self.chk_v_strat)
             sl.addWidget(self.chk_v_ground)
             sl.addWidget(self.chk_v_hatch)
+            self.editor = SectionEditor(self, proj)
+            self.view.editor = self.editor
+            sl.addWidget(self.editor)
             self.panel = FaultPanel(proj)
             sl.addWidget(self.panel)
-            btn = QPushButton("Regenerate section")
+            btn = QPushButton("Regenerate section")     # placed in the bottom row (below)
             btn.clicked.connect(self.regenerate)
-            sl.addWidget(btn)
             self.btn_regen = btn
-            split.addWidget(side)
+            sl.addStretch()
+            scroll = QScrollArea()                 # the panel with the editing tools is tall
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setWidget(side)
+            scroll.setMinimumWidth(430)
+            split.addWidget(scroll)
+            split.setChildrenCollapsible(False)
             split.setStretchFactor(0, 3)
             split.setStretchFactor(1, 2)
+            split.setSizes([max(600, self.width() - 470), 470])
         lay.addWidget(split, 1)
         row = QHBoxLayout()
         for label, fn in (("Fit", self.fit), ("Export PNG", self.export_png),
@@ -248,10 +411,14 @@ class SectionViewer(QDialog):
             b = QPushButton(label)
             b.clicked.connect(fn)
             row.addWidget(b)
+        row.addWidget(QLabel("Mouse wheel = zoom, drag = pan (editing tools: middle button = pan)"))
         row.addStretch()
-        row.addWidget(QLabel("Mouse wheel = zoom, drag = pan"))
+        if self.panel is not None and self.btn_regen is not None:
+            row.addWidget(self.btn_regen)               # always visible, not in the scrolling panel
         lay.addLayout(row)
         self._apply_visibility()
+        if self.editor is not None:
+            self.editor.scene_changed()
 
     def _apply_visibility(self, *_):
         geo = getattr(self.scene, "geo", None)
@@ -271,6 +438,8 @@ class SectionViewer(QDialog):
     def mark_stale(self):
         """The data were loaded again: Regenerate would redraw the OLD set of boreholes, so it is
         switched off; the drawing stays available (view, export) and a new section can be drawn."""
+        if self.editor is not None:
+            self.editor.mark_stale()
         if self.btn_regen is not None:
             self.btn_regen.setEnabled(False)
             self.btn_regen.setToolTip("The data were loaded again after this section was drawn. "
@@ -278,19 +447,40 @@ class SectionViewer(QDialog):
             self.btn_regen.setText("Regenerate section (data reloaded - draw the section again)")
         self.setWindowTitle(self.windowTitle() + " [old data]")
 
-    def regenerate(self):
-        faults = self.panel.faults() or None
+    def regenerate(self, keep_view=False, quiet=False):
+        """Build the section again (faults of the panel + the edits of the editing tools).
+        keep_view: the zoom and the position are kept (used after every edit).
+        Returns False when the section could not be built."""
+        if keep_view and self.editor is not None:
+            faults = self.applied_faults          # an edit does not pick up unfinished fault inputs
+        else:
+            faults = (self.panel.faults() or None) if self.panel is not None else None
+            self.applied_faults = faults
+        edits = self.editor.state if self.editor is not None else None
         try:
-            scene = self.rebuild(faults)
+            with _busy():
+                scene = self.rebuild(faults, edits)
         except Exception as e:
-            QMessageBox.critical(self, "Error", str(e))
-            return
+            if not quiet:                       # quiet: the second try after a failed edit
+                QMessageBox.critical(self, "Error", f"{type(e).__name__}: {e}")
+            return False
         old = self.scene
+        tr = self.view.transform()
+        centre = self.view.mapToScene(self.view.viewport().rect().center())
+        rect = old.sceneRect()
         self.scene = scene
         self.view.setScene(scene)
-        self._apply_visibility()
-        self.fit()
+        if keep_view:
+            scene.setSceneRect(rect.united(scene.sceneRect()))
+            self.view.setTransform(tr)
+            self.view.centerOn(centre)
         old.deleteLater()
+        self._apply_visibility()
+        if not keep_view:
+            self.fit()
+        if self.editor is not None:
+            self.editor.scene_changed()
+        return True
 
     def showEvent(self, e):
         super().showEvent(e)
@@ -383,6 +573,7 @@ class SectionViewer(QDialog):
                 or r.width() <= 0 or r.height() <= 0:
             QMessageBox.warning(self, "Export", "The scene is empty - nothing to export.")
             return
+        existed = os.path.exists(path)
         try:
             with open(path, "ab"):                  # can the file be written (not locked)?
                 pass
@@ -395,13 +586,18 @@ class SectionViewer(QDialog):
         g.setViewBox(QRectF(0, 0, r.width(), r.height()))
         p = QPainter(g)
         if not p.isActive():
+            if not existed:                          # the probe above created an empty file
+                with contextlib.suppress(OSError):
+                    os.remove(path)
             QMessageBox.warning(self, "Export", f"Could not write the SVG:\n{path}")
             return
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        self.scene.render(p, QRectF(0, 0, r.width(), r.height()), r)
-        p.end()
+        try:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            self.scene.render(p, QRectF(0, 0, r.width(), r.height()), r)
+        finally:
+            p.end()                                  # also when the rendering fails
 
     def export_pdf(self):
         path = self._ask("PDF (*.pdf)", ".pdf")
@@ -421,15 +617,18 @@ class SectionViewer(QDialog):
             QMessageBox.warning(self, "Export",
                                 f"Could not write the PDF (is it open in another program?):\n{path}")
             return
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        target = QRectF(0, 0, p.device().width(), p.device().height())
-        self.scene.render(p, target, self.scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
-        p.end()
+        try:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            target = QRectF(0, 0, p.device().width(), p.device().height())
+            self.scene.render(p, target, self.scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+        finally:
+            p.end()                                  # also when the rendering fails
 
 
 NO_STRAT = "(none)"
+STRAT_KEYWORDS = ["strat", "period", "perioda", "utvar", "vek", "age", "system", "geolog"]
 
 
 class LogViewer(SectionViewer):
@@ -483,6 +682,11 @@ class LogViewer(SectionViewer):
         self.split.setStretchFactor(0, 4)
         self.split.setStretchFactor(1, 1)
         # the log is redrawn only by the Regenerate button, not when a parameter is changed
+
+    def regenerate(self, keep_view=False, quiet=False):
+        """The inherited section rebuild does not apply here: the Regenerate button redraws the log."""
+        self.regenerate_log()
+        return True
 
     def regenerate_log(self, *_):
         try:
@@ -539,7 +743,8 @@ class FaultPanel(QGroupBox):
                 self.tbl.setCellWidget(k, col, w)
             self.rows.append((chk, pos, dip, dirc))
         lay.addWidget(self.tbl)
-        self.setMinimumWidth(560)
+        self.tbl.horizontalHeader().setMinimumSectionSize(56)
+        self.setMinimumWidth(420)
 
     def faults(self):
         out = {}
@@ -555,21 +760,25 @@ BH_FIELDS = [("name", "Borehole name", ["name", "borehole", "vrt", "nazev", "id"
              ("y", "Y", ["y"]),
              ("z", "Altitude Z", ["z", "alt", "altitude", "kota", "elev", "vyska"]),
              ("depth", "Total depth", ["depth", "hloub", "total", "delka"]),
-             ("azimuth", "Azimuth [deg] (optional)", ["azimuth", "azimut", "azim", "az", "smer", "direction", "bearing"]),
-             ("dip", "Dip / deviation [deg] (optional)", ["dip", "deviation", "inclination", "incl", "sklon", "odklon", "angle", "tilt"])]
+             ("azimuth", "Azimuth [deg] (optional)",
+              ["azimuth", "azimut", "azim", "az", "smer", "direction", "bearing"]),
+             ("dip", "Dip / deviation [deg] (optional)",
+              ["dip", "deviation", "inclination", "incl", "sklon", "odklon", "angle", "tilt"])]
 LY_FIELDS = [("name", "Borehole name", ["name", "borehole", "vrt", "nazev", "id", "sonda", "oznaceni"]),
              ("top", "Layer from [m]", ["from", "od", "top", "start", "begin", "zacatek", "pocatek"]),
              ("bottom", "Layer to [m]", ["to", "do", "bottom", "end", "konec"]),
              ("litho", "Lithology", ["litho", "lit", "type", "druh", "typ", "hornin", "zemin", "petro"]),
-             ("strat", "Stratigraphy (optional)", ["strat", "period", "perioda", "utvar", "vek", "age", "system", "geolog"])]
+             ("strat", "Stratigraphy (optional)",
+              STRAT_KEYWORDS)]
 
 
-def _fit_to_screen(widget, width, height):
-    """Resize a window to the wanted size, but never larger than 90 % of the screen."""
+def _fit_to_screen(widget, width, height, max_width=0.9):
+    """Resize a window to the wanted size, but never larger than 90 % of the screen
+    (max_width: the share of the screen width that may be used)."""
     with contextlib.suppress(AttributeError, RuntimeError):      # no screen (yet): keep the size
         scr = widget.screen() or QGuiApplication.primaryScreen()
         area = scr.availableGeometry()
-        width, height = min(width, int(area.width() * 0.9)), min(height, int(area.height() * 0.85))
+        width, height = min(width, int(area.width() * max_width)), min(height, int(area.height() * 0.85))
     widget.resize(width, height)
 
 
@@ -580,6 +789,34 @@ def _scrolled(widget):
     sa.setFrameShape(QFrame.Shape.NoFrame)
     sa.setWidget(widget)
     return sa
+
+
+def _collapsible(title):
+    """A group box with a fold-away arrow (QGIS's own look), a plain one when it is not available.
+    The state is not remembered between sessions: the dialog always opens the same way.  Fold it
+    with _fold() only AFTER its content has been added."""
+    if QgsCollapsibleGroupBox is None:
+        return QGroupBox(title)
+    box = QgsCollapsibleGroupBox(title)
+    box.setSaveCollapsedState(False)
+    return box
+
+
+def _fold(box):
+    if hasattr(box, "setCollapsed"):
+        box.setCollapsed(True)
+
+
+def _accordion(*boxes):
+    """Opening one of the boxes folds the others away (only one long list of settings at a time)."""
+    def opened(box, collapsed):
+        if not collapsed:
+            for other in boxes:
+                if other is not box and hasattr(other, "setCollapsed"):
+                    other.setCollapsed(True)
+    for b in boxes:
+        if hasattr(b, "collapsedStateChanged"):
+            b.collapsedStateChanged.connect(lambda c, b=b: opened(b, c))
 
 
 def _strat_help():
@@ -617,6 +854,8 @@ class BoreholeDialog(QDialog):
         self.tool.cancelled.connect(self._line_cancel)
         self.tool.aborted.connect(self.show)
         self.bh_layer_id = None
+        QgsProject.instance().cleared.connect(self._project_cleared)
+        QgsProject.instance().layerWillBeRemoved.connect(self._layer_will_be_removed)
         self.viewers = []
         self.forms = {}
         self.scene3d, self.scene3d_colors, self.scene3d_bhs = {}, {}, {}   # models of the own 3D viewer
@@ -680,22 +919,16 @@ class BoreholeDialog(QDialog):
         lay.addWidget(b2)
         strat_help = STRAT_HELP
         self.cb_ly["strat"].setToolTip(strat_help)
-        self.chk_neg = QCheckBox("Coordinates are given without minus sign (add it - S-JTSK only)")
-        self.chk_neg.setChecked(True)
-        self.chk_swap = QCheckBox("Swap the two coordinate columns (X<->Y / lon<->lat)")
         self.chk_proj = QCheckBox("Set the QGIS project coordinate system to that of the CSV file "
                                   "(when the boreholes are added to the map)")
         self.chk_proj.setChecked(True)
-        lay.addWidget(self.chk_neg)
-        lay.addWidget(self.chk_swap)
         lay.addWidget(self.chk_proj)
         self._loaded_sig = None            # input settings of the loaded data
         self._stale_warned = False
         self.cb_crs.currentIndexChanged.connect(self._crs_changed)
         self._crs_changed()
         for sig in (self.cb_crs.currentIndexChanged, self.cb_utm_zone.currentIndexChanged,
-                    self.cb_utm_hemi.currentIndexChanged, self.chk_neg.toggled,
-                    self.chk_swap.toggled):
+                    self.cb_utm_hemi.currentIndexChanged):
             sig.connect(self._crs_settings_changed)
         row = QHBoxLayout()
         b = QPushButton("Load data")
@@ -718,8 +951,7 @@ class BoreholeDialog(QDialog):
 
     def _crs_signature(self):
         """Input settings that decide the coordinates of the loaded boreholes."""
-        return (self.cb_crs.currentData(), self._utm_zone(), bool(self.cb_utm_hemi.currentData()),
-                self.chk_neg.isChecked(), self.chk_swap.isChecked())
+        return (self.cb_crs.currentData(), self._utm_zone(), bool(self.cb_utm_hemi.currentData()))
 
     def _crs_settings_changed(self, *_):
         """The coordinate settings were changed after Load data: the boreholes (and the map layer,
@@ -746,7 +978,6 @@ class BoreholeDialog(QDialog):
         form, combos = self.forms["bh"]
         form.labelForField(combos["x"]).setText(lx)
         form.labelForField(combos["y"]).setText(ly)
-        self.chk_neg.setEnabled(key == "sjtsk")
         utm = core.is_utm(key)
         form.labelForField(self.utm_row).setVisible(utm)
         self.utm_row.setVisible(utm)
@@ -927,6 +1158,7 @@ class BoreholeDialog(QDialog):
         self.chk_corr = QCheckBox("Correlate same lithology between neighbouring boreholes")
         self.chk_corr.setChecked(True)
         self.chk_merge = QCheckBox("Merge neighbouring layers of the same lithology")
+        self.chk_merge.setChecked(True)
         self.chk_dip = QCheckBox("Follow the dip of neighbouring boreholes")
         self.chk_dip.setChecked(True)
         self.chk_trans = QCheckBox("Jagged boundary for lateral change of lithology")
@@ -966,7 +1198,8 @@ class BoreholeDialog(QDialog):
         note.setWordWrap(True)
         vf.addRow(note)
         bview = QPushButton("Reopen 3D viewer (models created in this session)")
-        bview.setToolTip("Opens again the models created in this session for the viewer chosen in 'Open the created model in'.")
+        bview.setToolTip("Opens again the models created in this session for the viewer chosen in "
+                         "'Open the created model in'.")
         bview.clicked.connect(self.open_viewer)
         vf.addRow(bview)
         lay.addWidget(vw)
@@ -985,7 +1218,15 @@ class BoreholeDialog(QDialog):
         cf.addRow(self.chk_sel)
         lay.addWidget(com)
 
-        gn = QGroupBox("A) Fence model - network of 2D sections between neighbouring boreholes")
+        title = QLabel("Models")                 # the two ways of making a 3D model
+        f = title.font()
+        f.setBold(True)
+        f.setPointSizeF(f.pointSizeF() * 1.2)
+        title.setFont(f)
+        title.setContentsMargins(0, 6, 0, 0)
+        lay.addWidget(title)
+
+        gn = _collapsible("A) Fence model - network of 2D sections between neighbouring boreholes")
         fn = QFormLayout(gn)
         self.cb_net = QComboBox()
         self.cb_net.addItems(["Grid-like (nearest borehole in each direction)",
@@ -1027,24 +1268,28 @@ class BoreholeDialog(QDialog):
         self.cb_fillmode = QComboBox()
         self.cb_fillmode.addItems(["Smooth layers (sloped solids)", "Blocks (columns of boxes, old method)"])
         self.cb_fillmode.setToolTip("Smooth layers: layer boundaries are interpolated surfaces, dipping layers stay\n"
-                                    "inclined and layers pinch out smoothly. Blocks: the method of versions up to 0.18.")
+                                    "inclined and layers pinch out smoothly. "
+                                    "Blocks: the method of versions up to 0.18.")
         fn.addRow("Interpolation", self.cb_fillmode)
         self.sp_fillcell = QDoubleSpinBox()
         self.sp_fillcell.setRange(0, 1000)
         self.sp_fillcell.setSpecialValueText("auto")
         self.sp_fillcell.setSuffix(" m")
-        self.sp_fillcell.setToolTip("Mesh size of the interpolated volume (auto = 1/8 of the median distance of boreholes).")
+        self.sp_fillcell.setToolTip("Mesh size of the interpolated volume "
+                                    "(auto = 1/8 of the median distance of boreholes).")
         fn.addRow("Mesh size of the interpolated volume", self.sp_fillcell)
         bnet = QPushButton("Create network fence model")
         bnet.clicked.connect(self.build_network)
         fn.addRow(bnet)
         lay.addWidget(gn)
 
-        ga = QGroupBox("B) Full model from boreholes (all boreholes interpolated, no sections needed)")
+        ga = _collapsible("B) Full model from boreholes (all boreholes interpolated, no sections needed)")
+        _accordion(gn, ga)                 # one of the two long lists of settings is open at a time
         fa = QFormLayout(ga)
         self.cb_gmethod = QComboBox()
         self.cb_gmethod.addItems(["Smooth layers (sloped solids)", "Blocks (bricks on a square grid)"])
-        self.cb_gmethod.setToolTip("Smooth layers: the layer stack is interpolated at the nodes of a fine mesh and the \n"
+        self.cb_gmethod.setToolTip("Smooth layers: the layer stack is interpolated at the nodes of a fine mesh "
+                                   "and the \n"
                                    "layers are joined into smooth bodies - layer boundaries are exact surfaces and \n"
                                    "dipping layers stay inclined. Blocks: the older brick model.")
         fa.addRow("Method", self.cb_gmethod)
@@ -1079,6 +1324,7 @@ class BoreholeDialog(QDialog):
         bg.clicked.connect(self.create_grid)
         fa.addRow(bg)
         lay.addWidget(ga)
+        _fold(ga)                          # only A) is open at first (see _accordion)
 
         lay.addWidget(self._lithology_visibility_box())
         lay.addWidget(QLabel("QGIS layers: open them with View > New 3D Map View "
@@ -1089,6 +1335,8 @@ class BoreholeDialog(QDialog):
     # ---- visibility of lithologies in the 3D models
     def _lithology_visibility_box(self):
         box = QGroupBox("Lithologies in the 3D models (tick = shown)")
+        self.box_lit = box
+        box.setVisible(False)               # there is nothing in the list before a model is made
         v = QVBoxLayout(box)
         self.lst_lit = QListWidget()
         self.lst_lit.setMaximumHeight(170)
@@ -1119,9 +1367,28 @@ class BoreholeDialog(QDialog):
                     it.setIcon(QIcon(pm))
                 self.lst_lit.addItem(it)
         self.lst_lit.blockSignals(False)
+        self.box_lit.setVisible(self.lst_lit.count() > 0)
         self._apply_lithology_visibility()
 
+    def _forget_removed_models(self):
+        """Forget the 3D layers that were deleted from the QGIS project and the lithologies left without
+        any layer (the list is then empty again and hides)."""
+        project = QgsProject.instance()
+        for lit in list(self.model_layers):
+            alive = [lid for lid in self.model_layers[lit] if project.mapLayer(lid) is not None]
+            if alive:
+                self.model_layers[lit] = alive
+            else:
+                del self.model_layers[lit]
+        self.lst_lit.blockSignals(True)
+        for i in reversed(range(self.lst_lit.count())):
+            if self.lst_lit.item(i).text() not in self.model_layers:
+                self.lst_lit.takeItem(i)
+        self.lst_lit.blockSignals(False)
+        self.box_lit.setVisible(self.lst_lit.count() > 0)
+
     def _apply_lithology_visibility(self, _item=None):
+        self._forget_removed_models()
         root = QgsProject.instance().layerTreeRoot()
         for i in range(self.lst_lit.count()):
             it = self.lst_lit.item(i)
@@ -1201,7 +1468,6 @@ class BoreholeDialog(QDialog):
             m2["strat"] = self._file_col("ly", self.cb_ly["strat"].currentIndex() - 1)
             bhs, warns = core.build_boreholes(
                 h1, r1, m1, h2, r2, m2, self.cb_crs.currentData(),
-                self.chk_neg.isChecked(), self.chk_swap.isChecked(),
                 self._utm_zone(), bool(self.cb_utm_hemi.currentData()))
             if not bhs:                      # nothing valid: the previous data stay as they were
                 msg = "\n".join(warns[:10]) if warns else "No valid boreholes found in the CSV file."
@@ -1230,6 +1496,7 @@ class BoreholeDialog(QDialog):
         self.scene3d_bhs.clear()
         self.model_layers.clear()
         self.lst_lit.clear()
+        self.box_lit.setVisible(False)       # the list is empty again
         n_l = sum(len(b.layers) for b in self.boreholes)
         self._msg(f"Loaded {len(self.boreholes)} boreholes, {n_l} layers "
                   f"(input CRS: {self._source_crs_text()}).")
@@ -1387,23 +1654,35 @@ class BoreholeDialog(QDialog):
                 return L.litho
             return ((L.extra or {}).get(col) or "").strip()
 
-        def age_of(L):
+        def strat_of(L):
+            """(age for the colour, text of the column): the text is the CSV value as it is written."""
             if strat_col == NO_STRAT:
-                return None
-            if self.strat_col and strat_col == self.strat_col:
-                return L.age
+                return None, ""
             raw = value(L, strat_col)
-            return core.parse_strat(raw) if raw else None
+            if self.strat_col and strat_col == self.strat_col and L.age is not None:
+                return L.age, raw
+            return (core.parse_strat(raw) if raw else None), raw
 
         out = []
         for b in bhs:
             lay = []
             for L in core.clean_layers(b.layers):
                 prof = value(L, prof_col) or "(unknown)"
-                lay.append(core.Layer(L.top, L.bottom, prof, age_of(L), L.extra,
-                                      value(L, desc_col) or prof))
+                age, stext = strat_of(L)
+                lay.append(core.Layer(L.top, L.bottom, prof, age, L.extra,
+                                      value(L, desc_col) or prof, stext))
             out.append(replace(b, layers=core.merge_same_lithology(lay) if merge else lay))
         return out
+
+    def _default_strat_col(self):
+        """The column the stratigraphy of the profiles is taken from at first: the one chosen on the Data
+        tab (by default the column called Stratigraphy), when there is none the nearest column by its
+        name (period, age, system...); "" when the file has nothing like it.  The side panel of the
+        window can change it."""
+        if self.strat_col:
+            return self.strat_col
+        i = core.guess_column(self.ly_header, STRAT_KEYWORDS, -1)
+        return self.ly_header[i] if 0 <= i < len(self.ly_header) and self.ly_header[i] else ""
 
     def _log_style(self, bhs):
         """Colours, grain sizes and patterns: those of tab 2, defaults for other values."""
@@ -1438,7 +1717,8 @@ class BoreholeDialog(QDialog):
         names = ", ".join(b.name for b in bhs)
         title = ("Borehole profiles: " if kind == "profiles" else "Sedimentary record: ") + names
         col = self.litho_col
-        strat = self.strat_col if kind == "profiles" and self.chk_logstrat.isChecked() and self.strat_col else NO_STRAT
+        strat = (self._default_strat_col() or NO_STRAT) \
+            if kind == "profiles" and self.chk_logstrat.isChecked() else NO_STRAT
         v = LogViewer(build(col, col, False, strat), self, title, kind, self.ly_header,
                       {"prof": col, "desc": col, "merge": False, "strat": strat}, build)
         self._track_viewer(v)
@@ -1478,20 +1758,24 @@ class BoreholeDialog(QDialog):
         if self.line_rb:
             self.line_rb.reset(Qgis.GeometryType.Line)
             sc = self.canvas.scene()
-            if sc is not None:
-                sc.removeItem(self.line_rb)
-            self.line_rb.deleteLater()
+            if sc is not None and self.line_rb.scene() is sc:
+                sc.removeItem(self.line_rb)      # a QgsRubberBand is a graphics item, not a QObject
             self.line_rb = None
 
     def _line_cancel(self):
         self.canvas.unsetMapTool(self.tool)
+        self._to_front()
+
+    def _to_front(self):
         self.show()
+        self.raise_()
+        self.activateWindow()
 
     def _line_done(self, pts):
         self.canvas.unsetMapTool(self.tool)
         src = self.canvas.mapSettings().destinationCrs()
         self._set_line(pts, src)
-        self.show()
+        self._to_front()
 
     def use_selected(self):
         lyr = self.iface.activeLayer()
@@ -1514,6 +1798,9 @@ class BoreholeDialog(QDialog):
             QMessageBox.warning(self, "Selection", "The selected line needs at least two vertices.")
             return
         self._set_line(pts, lyr.crs())
+        n_sel = len(lyr.selectedFeatures())
+        if n_sel > 1 and self.section_pts:
+            self.lbl_line.setText(self.lbl_line.text() + f"  (the first of {n_sel} selected features)")
 
     def _set_line(self, pts, src_crs):
         dst = core.work_crs()                  # the coordinate system of the boreholes
@@ -1571,6 +1858,8 @@ class BoreholeDialog(QDialog):
             canvas_crs = ms.destinationCrs()
             tr = QgsCoordinateTransform(canvas_crs, core.work_crs(),
                                        QgsProject.instance().transformContext())
+            if not tr.isValid():                 # no valid CRS yet: no transformation, no log noise
+                return core.OFF_LINE_TOL
             p1 = tr.transform(QgsPointXY(c.x(), c.y()))
             dx = -r_map if c.x() > 0 else r_map      # towards the middle of the axis: no step beyond +-180
             p2 = tr.transform(QgsPointXY(c.x() + dx, c.y()))
@@ -1599,23 +1888,27 @@ class BoreholeDialog(QDialog):
             QMessageBox.warning(self, "No boreholes",
                                 "No borehole within the given distance of the line.")
             return
-        colors, opts, bedrock, strat = self._section_options()
-        pats = self.current_patterns()
+        _colors, opts, bedrock, strat = self._section_options()
         line = list(self.section_pts)
         tol = self.sp_dash.value() or self._marker_radius()
 
-        def build(faults, proj=proj, opts=opts, bedrock=bedrock, strat=strat,
-                  line=line, tol=tol):
+        poly_cache = {}                                  # correlation polygons of the edit steps
+
+        def build(faults, edits=None, proj=proj, opts=opts, bedrock=bedrock, strat=strat,
+                  line=line, tol=tol, poly_cache=poly_cache):
             core.take_geometry_issues()                  # forget the problems of older builds
             # colours and patterns of tab 2 are read again at every (re)generation
             sc = core.build_section_scene(proj, self.current_colors(), *opts, faults, bedrock, True,
-                                          self.current_patterns(), off_tol=tol)
+                                          self.current_patterns(), off_tol=tol,
+                                          edits=edits, poly_cache=poly_cache)
             sc.geo["line"] = line
             self._report_geometry_issues()
             return sc
 
         try:
-            v = SectionViewer(build(None), self, proj, build, strat)
+            with _busy():                                # the correlation can take seconds
+                v = SectionViewer(build(None, _edits.SectionEdits() if len(proj) > 1 else None),
+                                  self, proj, build, strat)
         except Exception as e:
             QMessageBox.warning(self, "2D section", f"{type(e).__name__}: {e}")
             return
@@ -1635,6 +1928,17 @@ class BoreholeDialog(QDialog):
     def _track_viewer(self, v):
         """Keep a reference while the window is open; forget it when it is closed."""
         self.viewers.append(v)
+        # closed = deleted (with its scene and pattern bitmaps), not hidden and kept as a child
+        v.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+
+        def _drop_scene(_r=0, v=v):
+            # the CURRENT scene of the window: Regenerate replaces (and deletes) the first one
+            sc = getattr(v, "scene", None)
+            if sc is not None and hasattr(sc, "deleteLater"):
+                with contextlib.suppress(RuntimeError):      # already deleted
+                    sc.deleteLater()
+
+        v.finished.connect(_drop_scene)
         v.finished.connect(lambda _r=0, v=v: self.viewers.remove(v) if v in self.viewers else None)
 
     def _section_options(self):
@@ -1677,7 +1981,8 @@ class BoreholeDialog(QDialog):
         bhs = self._bh_subset()
         mode = "depth" if self.cb_gmode.currentIndex() == 1 else "elevation"
         failure = None
-        with _busy():
+        cancelled = False
+        with _LongTask(self, "3D full model", "Preparing the full model"):
             try:
                 if self.cb_gmethod.currentIndex() == 0:
                     solids, info = model3d.smooth_model(
@@ -1692,8 +1997,13 @@ class BoreholeDialog(QDialog):
                     solids = model3d.prisms_to_solids(prisms)
                     name, layer_group = "Grid blocks", "3D grid model"
                     what = f"Grid model ({info['cells']} cells of {info['cell']:.1f} m)"
+            except core.Cancelled:
+                cancelled = True
             except Exception as e:
                 failure = e
+        if cancelled:
+            self._model_cancelled()
+            return
         if failure is not None:
             e = failure
             QMessageBox.warning(self, "3D full model", str(e))
@@ -1719,6 +2029,7 @@ class BoreholeDialog(QDialog):
         """Put a new model into the viewer chosen in 'Open the created model in' only
         (0 = plugin's viewer in the web browser, 1 = QGIS 3D layers) and open it."""
         if self.cb_out.currentIndex() == 0:
+            before = (dict(self.scene3d), dict(self.scene3d_colors), dict(self.scene3d_bhs))
             for name, sol in groups.items():
                 if sol:
                     self.scene3d[name] = sol
@@ -1726,19 +2037,33 @@ class BoreholeDialog(QDialog):
                     self.scene3d.pop(name, None)
             self.scene3d_colors.update(colors)
             self.scene3d_bhs.update({b.name: b for b in bhs})
+            if self.open_web_viewer():                  # the user cancelled: the new model is thrown away
+                for store, old in zip((self.scene3d, self.scene3d_colors, self.scene3d_bhs), before):
+                    store.clear()
+                    store.update(old)
+                self._model_cancelled()
+                return
             self.iface.messageBar().pushMessage(
-                "3D", f"{what} - opening the plugin's 3D viewer.",
+                "3D", f"{what} - the plugin's 3D viewer was opened.",
                 level=Qgis.MessageLevel.Success, duration=8)
-            self.open_web_viewer()
             return
         reg = {}
-        with _busy():
-            count, n, err = model3d.build_layers(solids, colors, layer_group,
-                                                 edges=self.chk_edges.isChecked(),
-                                                 registry=reg, volume=volume)
-            self._register_models(reg, colors)
+        try:
+            with _LongTask(self, "3D layers", "Creating the QGIS 3D layers"):
+                count, n, err = model3d.build_layers(solids, colors, layer_group,
+                                                     edges=self.chk_edges.isChecked(),
+                                                     registry=reg, volume=volume)
+                self._register_models(reg, colors)
+        except core.Cancelled:                          # build_layers has removed its layers
+            self._model_cancelled()
+            return
         self._show_3d_result(count, n, err, what)
         self.open_qgis_3d_view()
+
+    def _model_cancelled(self):
+        self.iface.messageBar().pushMessage(
+            "3D", "Cancelled - nothing was added and no viewer was opened.",
+            level=Qgis.MessageLevel.Info, duration=8)
 
     def open_viewer(self, _checked=False):
         """Button 'Reopen 3D viewer': the models created in this session for the viewer chosen in
@@ -1754,7 +2079,8 @@ class BoreholeDialog(QDialog):
             QMessageBox.information(self, "3D viewer", msg)
             return
         if web:
-            self.open_web_viewer()                  # the plugin's own WebGL viewer
+            if self.open_web_viewer():              # the plugin's own WebGL viewer
+                self._model_cancelled()
         else:
             self.open_qgis_3d_view()                # the native QGIS 3D Map View
 
@@ -1811,9 +2137,10 @@ class BoreholeDialog(QDialog):
         action.trigger()
 
     def open_web_viewer(self):
-        """Show all models created in this session in the plugin's own WebGL viewer."""
+        """Show all models created in this session in the plugin's own WebGL viewer.
+        Returns True when the user cancelled the preparation (nothing was opened)."""
         failure = None
-        with _busy():
+        with _LongTask(self, "3D viewer", "Preparing the 3D scene"):
             try:
                 cols = dict(self.scene3d_colors)
                 cols.setdefault("Borehole", core.QColor(20, 20, 20))
@@ -1822,17 +2149,21 @@ class BoreholeDialog(QDialog):
                 scene = viewer3d.build_scene(list(self.scene3d.items()), cols,
                                              list(self.scene3d_bhs.values()), title,
                                              edges=self.chk_edges.isChecked(),
+                                             progress=lambda fr: core.progress(fr, 1.0, "Preparing the 3D scene"),
                                              textures=self._textures(lithos))
                 path = viewer3d.write_html(scene)
+            except core.Cancelled:
+                return True
             except Exception as e:
                 failure = e
         if failure is not None:
             e = failure
             QMessageBox.warning(self, "3D viewer", f"{type(e).__name__}: {e}")
-            return
+            return False
         if not viewer3d_window.open_in_browser(path):
             QMessageBox.warning(self, "3D viewer", f"The web browser could not be started. "
                                                    f"Open this file manually:\n{path}")
+        return False
 
     def _refresh_dem(self):
         self.cb_dem.clear()
@@ -1859,11 +2190,16 @@ class BoreholeDialog(QDialog):
                                 "the model is built without the DEM.")
             return None
 
+        warned = []
+
         def f(x, y):
             try:
                 v, ok = prov.sample(tr.transform(QgsPointXY(x, y)), 1)
                 return float(v) if (ok and math.isfinite(v)) else None   # NoData may be NaN
-            except Exception:
+            except (QgsCsException, ValueError, RuntimeError) as e:
+                if not warned:
+                    warned.append(1)
+                    core.log_warning(f"DEM: a point could not be sampled ({type(e).__name__}: {e})")
                 return None
         # does the raster cover the boreholes at all? (another region / only NoData: the model
         # would silently follow the straight line between the collars)
@@ -1903,16 +2239,23 @@ class BoreholeDialog(QDialog):
                                     bedrock)
         dem = self._dem_func()
         failure = None
+        cancelled = False
         core.take_geometry_issues()
-        with _busy():
+        with _LongTask(self, "3D fence model", "Preparing the fence model"):
             try:
                 solids, volume = model3d.network_solids(
                     bhs, edges, make_geo, self.sp_pw.value(), self.sp_nslab.value(),
                     self.sp_dz.value(), dem, self.sp_colw.value(), self.chk_fill.isChecked(),
                     self.sp_fillcell.value(), self.sp_maxe.value(), 60000,
                     "blocks" if self.cb_fillmode.currentIndex() == 1 else "smooth")
+            except core.Cancelled:
+                cancelled = True
             except Exception as e:
                 failure = e
+        if cancelled:
+            core.take_geometry_issues()
+            self._model_cancelled()
+            return
         if failure is not None:
             e = failure
             QMessageBox.warning(self, "3D fence model", str(e))
@@ -1927,7 +2270,8 @@ class BoreholeDialog(QDialog):
     # ---- closing / reopening the dialog: the red section line must not stay on the map
     def _leave_map(self):
         if self.canvas.mapTool() is self.tool:
-            self.canvas.unsetMapTool(self.tool)
+            self.tool._finished = True     # a deliberate leave: deactivate() must not emit aborted
+            self.canvas.unsetMapTool(self.tool)    # (it would show the dialog being closed again)
         self._drop_line_rb()
 
     def reject(self):                      # Esc
@@ -1948,7 +2292,20 @@ class BoreholeDialog(QDialog):
             self.line_rb.setToGeometry(QgsGeometry.fromPolylineXY(list(self.section_pts)),
                                        core.work_crs())
 
+    def _project_cleared(self):
+        """A new / closed project: the borehole layer and the line on the canvas are gone."""
+        with contextlib.suppress(RuntimeError):
+            self._drop_line_rb()
+        self.bh_layer_id = None
+
+    def _layer_will_be_removed(self, layer_id):
+        if layer_id == self.bh_layer_id:
+            self.bh_layer_id = None
+
     def cleanup(self):
+        with contextlib.suppress(TypeError, RuntimeError):      # already disconnected / deleted
+            QgsProject.instance().cleared.disconnect(self._project_cleared)
+            QgsProject.instance().layerWillBeRemoved.disconnect(self._layer_will_be_removed)
         with contextlib.suppress(TypeError, RuntimeError):      # already disconnected / deleted
             self.tool.aborted.disconnect(self.show)
         for v in list(self.viewers):
@@ -1959,6 +2316,7 @@ class BoreholeDialog(QDialog):
         with contextlib.suppress(RuntimeError):       # the canvas may already be deleted when QGIS is closing
             self._drop_line_rb()
             if self.canvas is not None:
+                self.tool._finished = True
                 self.canvas.unsetMapTool(self.tool)
                 sc = self.canvas.scene()
                 if sc is not None:
