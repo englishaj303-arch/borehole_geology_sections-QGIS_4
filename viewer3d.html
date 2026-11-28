@@ -32,7 +32,11 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--panel);color:var
 body.noside #side,body.noside #split{display:none}
 #title{font-weight:600;font-size:13px;margin:0 2px 6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 fieldset{border:1px solid var(--line);border-radius:5px;margin:0 0 8px;padding:4px 8px 8px;background:var(--box)}
-legend{padding:0 4px;font-weight:600;font-size:11.5px}
+legend{padding:0 4px;font-weight:600;font-size:11.5px;cursor:pointer;user-select:none}
+legend::before{content:"\25BE\00a0"}                      /* a section folds away when its title is clicked */
+fieldset.closed>legend::before{content:"\25B8\00a0"}
+fieldset.closed{padding-bottom:3px}
+fieldset.closed>:not(legend){display:none}
 button,select,input{font:inherit;color:inherit}
 button{background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:2px 8px;cursor:pointer}
 button:hover{border-color:var(--accent);color:var(--accent)}
@@ -83,6 +87,8 @@ select{background:var(--box);border:1px solid var(--line);border-radius:4px;padd
   <aside id="side">
     <div id="title">3D model</div>
 
+    <fieldset id="gfs"><legend>Models</legend><div id="groups"></div></fieldset>
+
     <fieldset><legend>View</legend>
       <div class="btns" style="margin-top:2px">
         <button data-v="fit">Fit</button><button data-v="iso">3D</button><button data-v="top">Top</button>
@@ -110,16 +116,14 @@ select{background:var(--box);border:1px solid var(--line);border-radius:4px;padd
       </div>
     </fieldset>
 
-    <fieldset><legend>Opacity of layers</legend>
+    <fieldset class="closed"><legend>Opacity of layers</legend>
       <div id="opinfo"></div>
       <div class="row"><label for="op">Opacity</label><input id="op" type="range" min="0" max="100" step="5" value="100"><span class="val" id="opv">100%</span></div>
       <div class="btns"><button id="opreset">Selected: opaque</button><button id="opall">All layers: opaque</button></div>
       <div class="hint">The slider changes the selected layers (all layers when nothing is selected).</div>
     </fieldset>
 
-    <fieldset id="gfs"><legend>Models</legend><div id="groups"></div></fieldset>
-
-    <fieldset><legend>Section plane (cut)</legend>
+    <fieldset class="closed"><legend>Section plane (cut)</legend>
       <div class="row"><label for="cax">Cut along</label>
         <select id="cax"><option value="-1">Off</option><option value="0">X (east - west)</option>
         <option value="1">Y (north - south)</option><option value="2">Z (horizontal)</option></select></div>
@@ -127,7 +131,7 @@ select{background:var(--box);border:1px solid var(--line);border-radius:4px;padd
       <label class="chk"><input type="checkbox" id="cflip"> Keep the other side</label>
     </fieldset>
 
-    <fieldset id="ffs"><legend>Faults</legend>
+    <fieldset id="ffs" class="closed"><legend>Faults</legend>
       <div class="fl" id="flist"></div>
       <div class="btns"><button id="fadd">Add fault</button><button id="fdup">Duplicate</button><button id="fdel">Delete</button></div>
       <div class="btns"><button id="fexp" title="Save the faults to a JSON file (they are lost when the page is closed)">Export faults</button><button id="fimp" title="Add the faults of a JSON file">Import faults</button></div>
@@ -161,13 +165,13 @@ select{background:var(--box);border:1px solid var(--line);border-radius:4px;padd
       <div class="hint">The fault is a plane through the position at the top elevation, dipping towards the dip direction (azimuth, 0 = N, 90 = E; dip 90 = vertical). Length is measured along the strike. The plane is only drawn; the layers are not displaced.</div>
     </fieldset>
 
-    <fieldset><legend>Boreholes</legend>
+    <fieldset class="closed"><legend>Boreholes</legend>
       <div class="row"><label for="bhm">Traces</label>
         <select id="bhm"><option value="2">On top</option><option value="1">Normal</option><option value="0">Hidden</option></select></div>
       <label class="chk"><input type="checkbox" id="bhl" checked> Names</label>
     </fieldset>
 
-    <fieldset><legend>Export</legend>
+    <fieldset class="closed"><legend>Export</legend>
       <div class="btns" style="margin-top:2px"><button id="shot">Save PNG</button></div>
       <div class="hint">Left button: rotate &middot; right button / Shift: pan &middot; wheel: zoom &middot;
         double-click: centre on the point &middot; F: fit, T: top.</div>
@@ -316,7 +320,10 @@ void main(){
     float tl = length(t);
     t = tl > 1e-4 ? t / tl : vec2(1.0, 0.0);
     if (t.x < -1e-3 || (abs(t.x) <= 1e-3 && t.y < 0.0)) t = -t;
-    bool plan = abs(wn.z) > 0.7;
+    // Everything that is not steep (slope under about 72 degrees, tops AND undersides, also the sloping
+    // surfaces of the full model) gets the pattern from above: it lies horizontally and keeps one
+    // direction.  Mapped "along the face", the pattern would turn with every bend of a curved surface.
+    bool plan = abs(wn.z) > 0.3;
     vec2 uv = plan ? vWorld.xy : vec2(dot(vWorld.xy, t), vWorld.z);
     // explicit derivatives of the chosen mapping: no jump of uv between the neighbouring pixels of a
     // top / wall edge can select the coarsest mip level (dark line along the edge)
@@ -865,6 +872,11 @@ if (!traces.length) { $('bhm').disabled = true; $('bhl').disabled = true; }
 // models (groups)
 const gbox = $('groups');
 if ((S.groups || []).length <= 1) $('gfs').style.display = 'none';
+document.querySelectorAll('#side fieldset > legend').forEach(lg => {      // fold-away sections
+  const fs = lg.parentNode, flip = () => fs.classList.toggle('closed');
+  lg.tabIndex = 0; lg.onclick = flip;
+  lg.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flip(); } };
+});
 (S.groups || []).forEach(g => {
   const l = document.createElement('label'); l.className = 'chk';
   const c = document.createElement('input'); c.type = 'checkbox'; c.checked = true;
@@ -1118,7 +1130,7 @@ function toForm() {
   const bh = f.mode === 'bh';
   $('fbh').style.display = bh ? '' : 'none'; $('fxy').style.display = bh ? 'none' : '';
   $('fdq').style.display = bh ? '' : 'none';
-  $('fatopl').textContent = bh ? 'Top at ground level (between the boreholes)' : 'Top at the top of the model';
+  $('fatopl').textContent = bh ? 'Top at ground level (between the boreholes)' : 'Top at the model surface (terrain)';
   $('ftop').disabled = f.autoTop; $('fdep').disabled = f.toBottom;
   refreshDerived();
 }

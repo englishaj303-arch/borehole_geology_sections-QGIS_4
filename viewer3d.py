@@ -446,7 +446,7 @@ def build_scene(models, colors, boreholes=None, title="3D model", edges=True,
                 for ring in faces:
                     mesh.add_face(ring, ox, oy)
                 done += 1
-                if progress and done % 500 == 0:
+                if progress and done % 100 == 0:
                     progress(done / total)
             pos, tri, lines = mesh.finish(want_edges)
             if not len(tri):

@@ -111,6 +111,7 @@ def grid_model(boreholes, cell=0.0, dz=2.0, mode="elevation", k=4, maxdist=0.0,
     eps = 1.0
     ncells = 0
     for ix in range(nx):
+        core.progress(ix, nx, "Grid model - computing the cells")
         for iy in range(ny):
             cx, cy = x0 + (ix + 0.5) * cell, y0 + (iy + 0.5) * cell
             dist = sorted(((math.hypot(b.x - cx, b.y - cy), b) for b in bhs),
@@ -404,6 +405,7 @@ def build_layers(solids, colors, group_name, edges=False, registry=None, volume=
     root = QgsProject.instance().layerTreeRoot()
     group = root.insertGroup(0, group_name)
     state = {"err": None, "count": 0}
+    made = []                              # ids of the layers made here (removed when the user cancels)
 
     def polygon(ring3d):
         pts = [QgsPoint(x, y, z) for x, y, z in ring3d] + [QgsPoint(*ring3d[0])]
@@ -415,7 +417,8 @@ def build_layers(solids, colors, group_name, edges=False, registry=None, volume=
         by_lit = {}
         for faces, lit in objs:
             by_lit.setdefault(lit, []).append(faces)
-        for lit, bodies in sorted(by_lit.items(), key=lambda kv: str(kv[0])):
+        for n_l, (lit, bodies) in enumerate(sorted(by_lit.items(), key=lambda kv: str(kv[0]))):
+            core.progress(n_l, len(by_lit), f"Creating the QGIS 3D layers{suffix}")
             lyr = QgsVectorLayer(
                 "MultiPolygonZ?field=litho:string&field=zbot:double&field=ztop:double",
                 f"{lit}{suffix}", "memory")
@@ -438,13 +441,24 @@ def build_layers(solids, colors, group_name, edges=False, registry=None, volume=
             e = _style_layer(lyr, colors.get(lit, QColor(128, 128, 128)), edges)
             state["err"] = state["err"] or e
             QgsProject.instance().addMapLayer(lyr, False)
+            made.append(lyr.id())
             group.addLayer(lyr)
             state["count"] += 1
             if registry is not None:
                 registry.setdefault(str(lit), []).append(lyr.id())
 
-    add(solids or [], " - panels" if volume else "")
-    add(volume or [], " - volume")
+    try:
+        add(solids or [], " - panels" if volume else "")
+        add(volume or [], " - volume")
+    except core.Cancelled:                 # discard what has been made so far
+        QgsProject.instance().removeMapLayers(made)
+        for lit in list((registry or {})):
+            registry[lit] = [lid for lid in registry[lit] if lid not in made]
+            if not registry[lit]:
+                del registry[lit]
+        if not group.children():
+            root.removeChildNode(group)
+        raise
     return state["count"], len(solids or []) + len(volume or []), state["err"]
 
 
@@ -757,7 +771,8 @@ def _fill_between_sections(bhs, edge_of, dz=2.0, cell=0.0, maxlen=0.0, dem=None,
         cell = max(_median(lens) / 8.0, 0.5)
     out = []
     ncol = 0
-    for t in tris:
+    for n_t, t in enumerate(tris):
+        core.progress(n_t, len(tris), "Filling the space between the panels")
         idx = list(t)
         A, B, C = (pts[k] for k in idx)
         det = (B[0] - A[0]) * (C[1] - A[1]) - (B[1] - A[1]) * (C[0] - A[0])
@@ -973,7 +988,8 @@ def _fill_smooth(bhs, edge_of, dz=2.0, cell=0.0, maxlen=0.0, dem=None, max_solid
             raise ValueError("The interpolated volume would contain too many bodies - "
                              "increase the mesh size of the volume.")
 
-    for t in tris:
+    for n_t, t in enumerate(tris):
+        core.progress(n_t, len(tris), "Interpolating the smooth layers between the panels")
         idx = list(t)
         A, B, C = (pts[k] for k in idx)
         det = (B[0] - A[0]) * (C[1] - A[1]) - (B[1] - A[1]) * (C[0] - A[0])
@@ -1232,6 +1248,7 @@ def smooth_model(boreholes, cell=0.0, dz=2.0, mode="elevation", k=4, maxdist=0.0
         def node(i, j):
             return column(x0 + i * cell, y0 + j * cell)
         for i in range(nx):
+            core.progress(i, nx, "Full model - interpolating the layers")
             for j in range(ny):
                 if not (valid(i, j) and valid(i + 1, j) and valid(i + 1, j + 1) and valid(i, j + 1)):
                     continue
@@ -1259,7 +1276,8 @@ def smooth_model(boreholes, cell=0.0, dz=2.0, mode="elevation", k=4, maxdist=0.0
             raise ValueError(f"The mesh would have about {est:,} cells - increase the mesh size "
                              f"(the limit is {MAX_SMOOTH_CELLS:,}).")
         n_all = max(1, int(math.ceil(longest / cell)))   # ONE division for the whole mesh
-        for t in tris:
+        for n_t, t in enumerate(tris):
+            core.progress(n_t, len(tris), "Full model - interpolating the layers")
             idx = list(t)
             A, B, C = (pts[q] for q in idx)
             det = (B[0] - A[0]) * (C[1] - A[1]) - (B[1] - A[1]) * (C[0] - A[0])
@@ -1347,7 +1365,8 @@ def network_solids(bhs, edges, make_geo, width=1.0, step=5.0, dz=2.0, dem=None,
             cache[(i, j)] = (geo, shift, L)
         return cache[(i, j)]
 
-    for i, j in edges:
+    for n_e, (i, j) in enumerate(edges):
+        core.progress(n_e, len(edges), "Fence panels - correlating the sections")
         A, B = bhs[i], bhs[j]
         geo, shift, L = edge_of(i, j)
         if geo is None:

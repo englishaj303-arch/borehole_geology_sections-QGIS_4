@@ -1,4 +1,4 @@
-from qgis.PyQt.QtCore import Qt, QEvent, QRectF, QSize, QSortFilterProxyModel, QTimer, pyqtSignal
+from qgis.PyQt.QtCore import Qt, QEvent, QEventLoop, QRectF, QSize, QSortFilterProxyModel, QTimer, pyqtSignal
 from qgis.PyQt.QtGui import (QColor, QGuiApplication, QIcon, QImage, QPainter, QPdfWriter,
                              QStandardItem, QStandardItemModel,
                              QPageSize, QPageLayout, QPixmap)
@@ -8,7 +8,7 @@ from qgis.PyQt.QtWidgets import (
     QComboBox, QCheckBox, QPushButton, QLabel, QPlainTextEdit, QTableWidget,
     QTableWidgetItem, QHeaderView, QDoubleSpinBox, QGraphicsView, QFileDialog,
     QMessageBox, QSplitter, QSpinBox, QScrollArea, QFrame, QListWidget, QListWidgetItem,
-    QApplication, QInputDialog, QLineEdit, QListView,
+    QApplication, QInputDialog, QLineEdit, QListView, QProgressDialog,
 )
 from qgis.core import (
     Qgis, QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsCsException, QgsGeometry,
@@ -24,6 +24,7 @@ except ImportError:                     # not expected; the groups are then plai
 import contextlib
 import os
 import math
+import time
 from dataclasses import replace
 
 from . import core, logs, model3d, patterns, viewer3d, viewer3d_window
@@ -39,6 +40,87 @@ def _busy():
         yield
     finally:
         QApplication.restoreOverrideCursor()
+
+
+def _fmt_time(seconds):
+    s = int(round(seconds))
+    return f"{s} s" if s < 60 else f"{s // 60} min {s % 60:02d} s"
+
+
+class _LongTask:
+    """Window with the progress of a long operation and a Cancel button (a wait cursor until it shows).
+
+    The loops of the model code report to it through core.progress(); Cancel or Esc makes the next report
+    raise core.Cancelled, which the caller catches to throw the unfinished result away.  The window
+    appears only when the operation lasts more than a moment."""
+
+    SHOW_AFTER = 0.8                  # seconds
+
+    def __init__(self, parent, title, first_step):
+        self.dlg = QProgressDialog(first_step, "Cancel", 0, 0, parent)
+        self.dlg.setWindowTitle(title)
+        self.dlg.setWindowModality(Qt.WindowModality.ApplicationModal)   # nothing else is clicked meanwhile
+        self.dlg.setMinimumDuration(2 ** 30)       # shown by this class, not by Qt's own timer
+        self.dlg.setAutoClose(False)
+        self.dlg.setAutoReset(False)
+        self.dlg.setMinimumWidth(460)
+        self.dlg.hide()
+        self.step, self.t0 = first_step, time.monotonic()
+        self.step_t0, self.last_ui = self.t0, 0.0
+        self.shown = self.determinate = False
+        self.cursor = False
+
+    def __enter__(self):
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        self.cursor = True
+        core.set_progress_hook(self._hook)
+        return self
+
+    def __exit__(self, *_exc):
+        core.set_progress_hook(None)
+        if self.cursor:
+            QApplication.restoreOverrideCursor()
+            self.cursor = False
+        self.dlg.close()
+        self.dlg.deleteLater()
+        return False                  # core.Cancelled and other exceptions go on to the caller
+
+    def _hook(self, done, total, text):
+        now = time.monotonic()
+        if text and text != self.step:
+            self.step, self.step_t0, self.last_ui = text, now, 0.0     # a new step is shown at once
+        if now - self.last_ui < 0.1:                                    # (the loops call very often)
+            return
+        self.last_ui = now
+        if not self.shown and now - self.t0 > self.SHOW_AFTER:
+            self.shown = True
+            if self.cursor:
+                QApplication.restoreOverrideCursor()
+                self.cursor = False
+            self.dlg.show()
+        if self.shown:
+            lines = [self.step]
+            if done is not None and total:
+                frac = min(1.0, max(0.0, done / total))
+                if not self.determinate:
+                    self.determinate = True
+                    self.dlg.setRange(0, 1000)
+                self.dlg.setValue(int(frac * 1000))
+                spent = now - self.step_t0
+                if frac > 0.03 and spent > 2.0:
+                    lines.append(f"This step: about {_fmt_time(spent * (1 - frac) / frac)} left")
+            elif self.determinate:
+                self.determinate = False
+                self.dlg.setRange(0, 0)
+            lines.append(f"Elapsed: {_fmt_time(now - self.t0)}")
+            lines.append("Please wait. Cancel stops the creation and discards what has been made so far.")
+            self.dlg.setLabelText("\n".join(lines))
+        if self.shown:
+            QApplication.processEvents()          # the window is modal: only it can be clicked
+        else:                                     # nothing is clicked before it shows (a second "Create")
+            QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+        if self.dlg.wasCanceled():
+            raise core.Cancelled()
 
 
 # ---------------------------------------------------------------- map tool
@@ -546,6 +628,7 @@ class SectionViewer(QDialog):
 
 
 NO_STRAT = "(none)"
+STRAT_KEYWORDS = ["strat", "period", "perioda", "utvar", "vek", "age", "system", "geolog"]
 
 
 class LogViewer(SectionViewer):
@@ -599,6 +682,11 @@ class LogViewer(SectionViewer):
         self.split.setStretchFactor(0, 4)
         self.split.setStretchFactor(1, 1)
         # the log is redrawn only by the Regenerate button, not when a parameter is changed
+
+    def regenerate(self, keep_view=False, quiet=False):
+        """The inherited section rebuild does not apply here: the Regenerate button redraws the log."""
+        self.regenerate_log()
+        return True
 
     def regenerate_log(self, *_):
         try:
@@ -681,7 +769,7 @@ LY_FIELDS = [("name", "Borehole name", ["name", "borehole", "vrt", "nazev", "id"
              ("bottom", "Layer to [m]", ["to", "do", "bottom", "end", "konec"]),
              ("litho", "Lithology", ["litho", "lit", "type", "druh", "typ", "hornin", "zemin", "petro"]),
              ("strat", "Stratigraphy (optional)",
-              ["strat", "period", "perioda", "utvar", "vek", "age", "system", "geolog"])]
+              STRAT_KEYWORDS)]
 
 
 def _fit_to_screen(widget, width, height, max_width=0.9):
@@ -1130,6 +1218,14 @@ class BoreholeDialog(QDialog):
         cf.addRow(self.chk_sel)
         lay.addWidget(com)
 
+        title = QLabel("Models")                 # the two ways of making a 3D model
+        f = title.font()
+        f.setBold(True)
+        f.setPointSizeF(f.pointSizeF() * 1.2)
+        title.setFont(f)
+        title.setContentsMargins(0, 6, 0, 0)
+        lay.addWidget(title)
+
         gn = _collapsible("A) Fence model - network of 2D sections between neighbouring boreholes")
         fn = QFormLayout(gn)
         self.cb_net = QComboBox()
@@ -1239,6 +1335,8 @@ class BoreholeDialog(QDialog):
     # ---- visibility of lithologies in the 3D models
     def _lithology_visibility_box(self):
         box = QGroupBox("Lithologies in the 3D models (tick = shown)")
+        self.box_lit = box
+        box.setVisible(False)               # there is nothing in the list before a model is made
         v = QVBoxLayout(box)
         self.lst_lit = QListWidget()
         self.lst_lit.setMaximumHeight(170)
@@ -1269,9 +1367,28 @@ class BoreholeDialog(QDialog):
                     it.setIcon(QIcon(pm))
                 self.lst_lit.addItem(it)
         self.lst_lit.blockSignals(False)
+        self.box_lit.setVisible(self.lst_lit.count() > 0)
         self._apply_lithology_visibility()
 
+    def _forget_removed_models(self):
+        """Forget the 3D layers that were deleted from the QGIS project and the lithologies left without
+        any layer (the list is then empty again and hides)."""
+        project = QgsProject.instance()
+        for lit in list(self.model_layers):
+            alive = [lid for lid in self.model_layers[lit] if project.mapLayer(lid) is not None]
+            if alive:
+                self.model_layers[lit] = alive
+            else:
+                del self.model_layers[lit]
+        self.lst_lit.blockSignals(True)
+        for i in reversed(range(self.lst_lit.count())):
+            if self.lst_lit.item(i).text() not in self.model_layers:
+                self.lst_lit.takeItem(i)
+        self.lst_lit.blockSignals(False)
+        self.box_lit.setVisible(self.lst_lit.count() > 0)
+
     def _apply_lithology_visibility(self, _item=None):
+        self._forget_removed_models()
         root = QgsProject.instance().layerTreeRoot()
         for i in range(self.lst_lit.count()):
             it = self.lst_lit.item(i)
@@ -1379,6 +1496,7 @@ class BoreholeDialog(QDialog):
         self.scene3d_bhs.clear()
         self.model_layers.clear()
         self.lst_lit.clear()
+        self.box_lit.setVisible(False)       # the list is empty again
         n_l = sum(len(b.layers) for b in self.boreholes)
         self._msg(f"Loaded {len(self.boreholes)} boreholes, {n_l} layers "
                   f"(input CRS: {self._source_crs_text()}).")
@@ -1536,23 +1654,35 @@ class BoreholeDialog(QDialog):
                 return L.litho
             return ((L.extra or {}).get(col) or "").strip()
 
-        def age_of(L):
+        def strat_of(L):
+            """(age for the colour, text of the column): the text is the CSV value as it is written."""
             if strat_col == NO_STRAT:
-                return None
-            if self.strat_col and strat_col == self.strat_col:
-                return L.age
+                return None, ""
             raw = value(L, strat_col)
-            return core.parse_strat(raw) if raw else None
+            if self.strat_col and strat_col == self.strat_col and L.age is not None:
+                return L.age, raw
+            return (core.parse_strat(raw) if raw else None), raw
 
         out = []
         for b in bhs:
             lay = []
             for L in core.clean_layers(b.layers):
                 prof = value(L, prof_col) or "(unknown)"
-                lay.append(core.Layer(L.top, L.bottom, prof, age_of(L), L.extra,
-                                      value(L, desc_col) or prof))
+                age, stext = strat_of(L)
+                lay.append(core.Layer(L.top, L.bottom, prof, age, L.extra,
+                                      value(L, desc_col) or prof, stext))
             out.append(replace(b, layers=core.merge_same_lithology(lay) if merge else lay))
         return out
+
+    def _default_strat_col(self):
+        """The column the stratigraphy of the profiles is taken from at first: the one chosen on the Data
+        tab (by default the column called Stratigraphy), when there is none the nearest column by its
+        name (period, age, system...); "" when the file has nothing like it.  The side panel of the
+        window can change it."""
+        if self.strat_col:
+            return self.strat_col
+        i = core.guess_column(self.ly_header, STRAT_KEYWORDS, -1)
+        return self.ly_header[i] if 0 <= i < len(self.ly_header) and self.ly_header[i] else ""
 
     def _log_style(self, bhs):
         """Colours, grain sizes and patterns: those of tab 2, defaults for other values."""
@@ -1587,7 +1717,8 @@ class BoreholeDialog(QDialog):
         names = ", ".join(b.name for b in bhs)
         title = ("Borehole profiles: " if kind == "profiles" else "Sedimentary record: ") + names
         col = self.litho_col
-        strat = self.strat_col if kind == "profiles" and self.chk_logstrat.isChecked() and self.strat_col else NO_STRAT
+        strat = (self._default_strat_col() or NO_STRAT) \
+            if kind == "profiles" and self.chk_logstrat.isChecked() else NO_STRAT
         v = LogViewer(build(col, col, False, strat), self, title, kind, self.ly_header,
                       {"prof": col, "desc": col, "merge": False, "strat": strat}, build)
         self._track_viewer(v)
@@ -1850,7 +1981,8 @@ class BoreholeDialog(QDialog):
         bhs = self._bh_subset()
         mode = "depth" if self.cb_gmode.currentIndex() == 1 else "elevation"
         failure = None
-        with _busy():
+        cancelled = False
+        with _LongTask(self, "3D full model", "Preparing the full model"):
             try:
                 if self.cb_gmethod.currentIndex() == 0:
                     solids, info = model3d.smooth_model(
@@ -1865,8 +1997,13 @@ class BoreholeDialog(QDialog):
                     solids = model3d.prisms_to_solids(prisms)
                     name, layer_group = "Grid blocks", "3D grid model"
                     what = f"Grid model ({info['cells']} cells of {info['cell']:.1f} m)"
+            except core.Cancelled:
+                cancelled = True
             except Exception as e:
                 failure = e
+        if cancelled:
+            self._model_cancelled()
+            return
         if failure is not None:
             e = failure
             QMessageBox.warning(self, "3D full model", str(e))
@@ -1892,6 +2029,7 @@ class BoreholeDialog(QDialog):
         """Put a new model into the viewer chosen in 'Open the created model in' only
         (0 = plugin's viewer in the web browser, 1 = QGIS 3D layers) and open it."""
         if self.cb_out.currentIndex() == 0:
+            before = (dict(self.scene3d), dict(self.scene3d_colors), dict(self.scene3d_bhs))
             for name, sol in groups.items():
                 if sol:
                     self.scene3d[name] = sol
@@ -1899,19 +2037,33 @@ class BoreholeDialog(QDialog):
                     self.scene3d.pop(name, None)
             self.scene3d_colors.update(colors)
             self.scene3d_bhs.update({b.name: b for b in bhs})
+            if self.open_web_viewer():                  # the user cancelled: the new model is thrown away
+                for store, old in zip((self.scene3d, self.scene3d_colors, self.scene3d_bhs), before):
+                    store.clear()
+                    store.update(old)
+                self._model_cancelled()
+                return
             self.iface.messageBar().pushMessage(
-                "3D", f"{what} - opening the plugin's 3D viewer.",
+                "3D", f"{what} - the plugin's 3D viewer was opened.",
                 level=Qgis.MessageLevel.Success, duration=8)
-            self.open_web_viewer()
             return
         reg = {}
-        with _busy():
-            count, n, err = model3d.build_layers(solids, colors, layer_group,
-                                                 edges=self.chk_edges.isChecked(),
-                                                 registry=reg, volume=volume)
-            self._register_models(reg, colors)
+        try:
+            with _LongTask(self, "3D layers", "Creating the QGIS 3D layers"):
+                count, n, err = model3d.build_layers(solids, colors, layer_group,
+                                                     edges=self.chk_edges.isChecked(),
+                                                     registry=reg, volume=volume)
+                self._register_models(reg, colors)
+        except core.Cancelled:                          # build_layers has removed its layers
+            self._model_cancelled()
+            return
         self._show_3d_result(count, n, err, what)
         self.open_qgis_3d_view()
+
+    def _model_cancelled(self):
+        self.iface.messageBar().pushMessage(
+            "3D", "Cancelled - nothing was added and no viewer was opened.",
+            level=Qgis.MessageLevel.Info, duration=8)
 
     def open_viewer(self, _checked=False):
         """Button 'Reopen 3D viewer': the models created in this session for the viewer chosen in
@@ -1927,7 +2079,8 @@ class BoreholeDialog(QDialog):
             QMessageBox.information(self, "3D viewer", msg)
             return
         if web:
-            self.open_web_viewer()                  # the plugin's own WebGL viewer
+            if self.open_web_viewer():              # the plugin's own WebGL viewer
+                self._model_cancelled()
         else:
             self.open_qgis_3d_view()                # the native QGIS 3D Map View
 
@@ -1984,9 +2137,10 @@ class BoreholeDialog(QDialog):
         action.trigger()
 
     def open_web_viewer(self):
-        """Show all models created in this session in the plugin's own WebGL viewer."""
+        """Show all models created in this session in the plugin's own WebGL viewer.
+        Returns True when the user cancelled the preparation (nothing was opened)."""
         failure = None
-        with _busy():
+        with _LongTask(self, "3D viewer", "Preparing the 3D scene"):
             try:
                 cols = dict(self.scene3d_colors)
                 cols.setdefault("Borehole", core.QColor(20, 20, 20))
@@ -1995,17 +2149,21 @@ class BoreholeDialog(QDialog):
                 scene = viewer3d.build_scene(list(self.scene3d.items()), cols,
                                              list(self.scene3d_bhs.values()), title,
                                              edges=self.chk_edges.isChecked(),
+                                             progress=lambda fr: core.progress(fr, 1.0, "Preparing the 3D scene"),
                                              textures=self._textures(lithos))
                 path = viewer3d.write_html(scene)
+            except core.Cancelled:
+                return True
             except Exception as e:
                 failure = e
         if failure is not None:
             e = failure
             QMessageBox.warning(self, "3D viewer", f"{type(e).__name__}: {e}")
-            return
+            return False
         if not viewer3d_window.open_in_browser(path):
             QMessageBox.warning(self, "3D viewer", f"The web browser could not be started. "
                                                    f"Open this file manually:\n{path}")
+        return False
 
     def _refresh_dem(self):
         self.cb_dem.clear()
@@ -2081,16 +2239,23 @@ class BoreholeDialog(QDialog):
                                     bedrock)
         dem = self._dem_func()
         failure = None
+        cancelled = False
         core.take_geometry_issues()
-        with _busy():
+        with _LongTask(self, "3D fence model", "Preparing the fence model"):
             try:
                 solids, volume = model3d.network_solids(
                     bhs, edges, make_geo, self.sp_pw.value(), self.sp_nslab.value(),
                     self.sp_dz.value(), dem, self.sp_colw.value(), self.chk_fill.isChecked(),
                     self.sp_fillcell.value(), self.sp_maxe.value(), 60000,
                     "blocks" if self.cb_fillmode.currentIndex() == 1 else "smooth")
+            except core.Cancelled:
+                cancelled = True
             except Exception as e:
                 failure = e
+        if cancelled:
+            core.take_geometry_issues()
+            self._model_cancelled()
+            return
         if failure is not None:
             e = failure
             QMessageBox.warning(self, "3D fence model", str(e))

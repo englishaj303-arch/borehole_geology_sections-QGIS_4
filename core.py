@@ -34,6 +34,28 @@ def log_debug(msg):
     QgsMessageLog.logMessage(msg, LOG_TAG, Qgis.MessageLevel.Info)
 
 
+class Cancelled(BaseException):
+    """The user stopped a long operation.  A BaseException on purpose: none of the `except Exception`
+    blocks of the plugin may swallow it - it has to reach the window that started the operation."""
+
+
+_PROGRESS = {"hook": None}
+
+
+def set_progress_hook(hook):
+    """hook(done, total, text) or None.  The hook shows the progress and raises Cancelled when the user
+    pressed Cancel (see gui._LongTask)."""
+    _PROGRESS["hook"] = hook
+
+
+def progress(done=None, total=None, text=None):
+    """Called from the long loops: done of total (None = unknown) of the step `text`.  Costs nothing
+    when nobody listens; may raise Cancelled."""
+    hook = _PROGRESS["hook"]
+    if hook is not None:
+        hook(done, total, text)
+
+
 _GEOM_ISSUES = {}          # message -> number of occurrences since the last take_geometry_issues()
 
 
@@ -255,6 +277,7 @@ class Layer:
     age: tuple = None   # (youngest_index, oldest_index) in STRAT_NAMES, or None
     extra: dict = None  # all columns of the layers CSV row: header -> text
     desc: str = None    # description text for the borehole logs (None = same as litho)
+    strat_text: str = ""  # text of the stratigraphy column chosen in a borehole profile ("" = none)
 
 
 @dataclass
@@ -834,6 +857,7 @@ def build_boreholes(h1, r1, m1, h2, r2, m2, crs_key="sjtsk", utm_zone=None, utm_
         bhs[name] = Borehole(name, qx, qy, z, depth or 0.0, azimuth=az, dip=dip)
         raw_line[name] = n
 
+    by_folded = {k.casefold(): k for k in bhs}
     for n, r in enumerate(r2, start=2):
         try:
             name = clean_name(r[m2["name"]])
@@ -850,7 +874,10 @@ def build_boreholes(h1, r1, m1, h2, r2, m2, crs_key="sjtsk", utm_zone=None, utm_
             warnings.append(f"Layers file, line {n}: too few columns - skipped")
             continue
         if name not in bhs:
-            warnings.append(f"Layers file, line {n}: borehole '{name}' not in boreholes file")
+            same = by_folded.get(name.casefold())      # names are compared exactly (also the case)
+            hint = (f" - the boreholes file has '{same}': the names differ only in the case of the letters, "
+                    "make them equal in one of the files" if same else "")
+            warnings.append(f"Layers file, line {n}: borehole '{name}' not in boreholes file{hint}")
             continue
         if t is None or b is None or b <= t:
             warnings.append(f"Layers file, line {n} ({name}): invalid interval - skipped")
@@ -1192,26 +1219,26 @@ def clean_layers(layers):
     for L in sorted(layers, key=lambda lay: (lay.top, lay.bottom)):
         top = L.top if run is None else max(L.top, run)
         if L.bottom - top > 1e-9:
-            out.append(Layer(top, L.bottom, L.litho, L.age, L.extra, L.desc))
+            out.append(Layer(top, L.bottom, L.litho, L.age, L.extra, L.desc, L.strat_text))
             run = L.bottom if run is None else max(run, L.bottom)
     return out
 
 
 def merge_same_lithology(layers, tol=1e-6):
-    """Merge directly neighbouring layers with the same lithology (and age).
+    """Merge directly neighbouring layers with the same lithology (and age and stratigraphy text).
 
     Different descriptions of the merged layers are joined with '; '."""
     out = []
     for L in layers:
         if (out and out[-1].litho == L.litho and out[-1].age == L.age
-                and abs(L.top - out[-1].bottom) <= tol):
+                and out[-1].strat_text == L.strat_text and abs(L.top - out[-1].bottom) <= tol):
             p = out[-1]
             desc = p.desc
             if L.desc and L.desc != p.desc:
                 desc = L.desc if not p.desc else f"{p.desc}; {L.desc}"
-            out[-1] = Layer(p.top, L.bottom, L.litho, L.age, p.extra, desc)
+            out[-1] = Layer(p.top, L.bottom, L.litho, L.age, p.extra, desc, p.strat_text)
         else:
-            out.append(Layer(L.top, L.bottom, L.litho, L.age, L.extra, L.desc))
+            out.append(Layer(L.top, L.bottom, L.litho, L.age, L.extra, L.desc, L.strat_text))
     return out
 
 
