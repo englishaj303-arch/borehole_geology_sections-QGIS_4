@@ -17,10 +17,6 @@ The automatic correlation is the starting point, the geologist has the last word
 The edits (edits.SectionEdits) are kept apart from the geometry: the section is built again from
 the data and the edits after every change, so a Regenerate keeps them.
 """
-import contextlib
-import os
-import shutil
-import tempfile
 
 from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtGui import QColor, QKeySequence, QPainterPath, QPen, QPolygonF, QShortcut
@@ -34,8 +30,6 @@ from qgis.PyQt.QtWidgets import (
 
 from . import core
 from . import edits as _edits
-
-MAX_HISTORY = 100        # undo steps kept (every step is a whole copy of the edits)
 
 HINTS = {
     "pan": "Pan / zoom only. Pick a tool to edit the section.",
@@ -56,15 +50,12 @@ class SectionEditor(QGroupBox):
         super().__init__("Edit section (geologist's corrections)")
         self.viewer = viewer
         self.proj = proj
-        self.state = _edits.SectionEdits()
-        self.hist = [self.state.copy()]
-        self.pos = 0
+        self.history = _edits.EditHistory(_edits.SectionEdits())     # the edits and Undo / Redo
         self.tool = "pan"
         self.sel = None                  # (k, key a, key b) of the selected correlation link
         self.drag = None
         self.sel_link = None
         self._tmp = []                   # temporary graphics (preview, selection) of the scene
-        self._busy = False
 
         lay = QVBoxLayout(self)
         row = QGridLayout()                      # 3 + 2 buttons: the panel stays narrow
@@ -180,10 +171,6 @@ class SectionEditor(QGroupBox):
         g = self.geo
         return x / g["kx"] + g["d0"], g["zmax"] - y / g["ky"]
 
-    def _x_y(self, d, z):
-        g = self.geo
-        return (d - g["d0"]) * g["kx"], (g["zmax"] - z) * g["ky"]
-
     def set_tool(self, tool):
         self.cancel()
         self.tool = tool
@@ -281,46 +268,43 @@ class SectionEditor(QGroupBox):
         self.setEnabled(False)
 
     # ------------------------------------------------------------- history
+    # (the logic is in edits.EditHistory; these properties keep the names the rest of the class uses)
+    @property
+    def state(self):
+        return self.history.state
+
+    @state.setter
+    def state(self, value):
+        self.history.state = value
+
+    @property
+    def hist(self):
+        return self.history.hist
+
+    @property
+    def pos(self):
+        return self.history.pos
+
+    @property
+    def _busy(self):
+        return self.history.busy
+
+    def _rebuild(self, quiet):
+        return self.viewer.regenerate(keep_view=True, quiet=quiet)
+
     def _commit(self, new, message=""):
         """Apply a changed copy of the edits: rebuild the section, remember it for Undo."""
-        if self._busy:
+        if not self.history.commit(new, self._rebuild):      # not drawable, or a rebuild is running
             return False
-        self._busy = True
-        old = self.state
-        self.state = new
-        try:
-            ok = self.viewer.regenerate(keep_view=True)
-        finally:
-            self._busy = False
-        if not ok:
-            self.state = old
-            self.viewer.regenerate(keep_view=True, quiet=True)   # back to what worked, no second message
-            return False
-        del self.hist[self.pos + 1:]
-        self.hist.append(new.copy())
-        self.pos += 1
-        if len(self.hist) > MAX_HISTORY:           # the oldest steps go: a long session stays small
-            drop = len(self.hist) - MAX_HISTORY
-            del self.hist[:drop]
-            self.pos -= drop
         self._refresh()
         if message:
             self._say(message)
         return True
 
     def _goto(self, pos, message):
-        if self._busy or not (0 <= pos < len(self.hist)):
+        ok = self.history.goto(pos, self._rebuild)
+        if ok is None:
             return
-        self._busy = True
-        old, old_pos = self.state, self.pos
-        self.state, self.pos = self.hist[pos].copy(), pos
-        try:
-            ok = self.viewer.regenerate(keep_view=True)
-        finally:
-            self._busy = False
-        if not ok:
-            self.state, self.pos = old, old_pos
-            self.viewer.regenerate(keep_view=True, quiet=True)
         self._refresh()
         if ok:
             self._say(message)
@@ -351,23 +335,9 @@ class SectionEditor(QGroupBox):
             return
         if not path.lower().endswith(".json"):
             path += ".json"
-        tmp = None
         try:
-            # a NEW file with an unpredictable name in the same folder (a ready link called
-            # <name>.json.tmp could not redirect the writing), then put in place: whole file or
-            # the old one, never half
-            fd, tmp = tempfile.mkstemp(prefix=".edits_", suffix=".tmp",
-                                       dir=os.path.dirname(os.path.abspath(path)))
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(self.state.to_json())
-            if os.path.exists(path):
-                with contextlib.suppress(OSError):
-                    shutil.copymode(path, tmp)         # the file keeps its permissions
-            os.replace(tmp, path)
+            _edits.write_text_atomic(path, self.state.to_json())     # whole file or the old one
         except (OSError, ValueError) as e:
-            if tmp:
-                with contextlib.suppress(OSError):
-                    os.remove(tmp)
             QMessageBox.warning(self.viewer, "Save edits", f"Could not write the file:\n{e}")
             return
         self._say(f"{self.state.count()} edit(s) saved.")

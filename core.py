@@ -240,11 +240,6 @@ def utm_authid_and_note(lon, lat, src_authid):
     return auth, note
 
 
-def utm_authid_for(lon, lat, src_authid):
-    """Metric UTM system (the same datum realization where there is one) for a point in degrees."""
-    return utm_authid_and_note(lon, lat, src_authid)[0]
-
-
 # The coordinate system of the loaded boreholes: the one chosen for the CSV file ("source"), and
 # the metric one the plugin works in ("work": map layers, sections, 3D).  They are the same for
 # every projected system; a geographic system (degrees) and Web Mercator (distances are
@@ -1357,19 +1352,6 @@ def _run_range(run):
 
 def _thickness(run):
     return sum(lay.bottom - lay.top for lay in run)
-
-
-def fence_secant(LA, LB, zA, zB, xa, xb, YA, YB):
-    """Median dip (scene dy/dx) of the correlated contacts, None if no match."""
-    span = xb - xa
-    sl = []
-    for i, j in align_layers(LA, LB, zA, zB):
-        sl.append((YB(LB[j].top) - YA(LA[i].top)) / span)
-        sl.append((YB(LB[j].bottom) - YA(LA[i].bottom)) / span)
-    if not sl:
-        return None
-    sl.sort()
-    return sl[len(sl) // 2]
 
 
 def blend_slopes(s1, s2):
