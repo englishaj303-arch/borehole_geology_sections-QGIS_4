@@ -18,13 +18,31 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--panel);color:var
 #labels{position:absolute;inset:0;pointer-events:none;overflow:hidden}
 .lab{position:absolute;white-space:nowrap;font-size:11px;color:var(--lab);transform:translate(-50%,-100%);
   text-shadow:0 0 3px var(--bg),0 0 3px var(--bg),0 0 3px var(--bg)}
+#labels.sz-s .bh{font-size:9.5px}
+#labels.sz-l .bh{font-size:13.5px}
+.lab.bh.sel{font-weight:700;color:#d9480f}
+body.dark .lab.bh.sel{color:#ffa94d}
 .zt{transform:translate(-100%,-50%);font-size:10.5px;opacity:.85;padding-right:4px}
-#gizmo{position:absolute;left:8px;top:8px;width:96px;height:96px;pointer-events:none}
+#gizmo{position:absolute;left:8px;top:8px;width:96px;height:96px;cursor:pointer}
 #status{position:absolute;left:8px;bottom:6px;max-width:calc(100% - 60px);padding:2px 8px;border-radius:5px;
   background:var(--panel);border:1px solid var(--line);font-size:11.5px;pointer-events:none;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #status:empty{display:none}
 #ptoggle{position:absolute;right:8px;top:8px;z-index:3}
+#toolbar{position:absolute;left:112px;top:8px;z-index:3;display:flex;align-items:center;gap:2px;padding:3px;border-radius:6px;
+  background:var(--panel);border:1px solid var(--line);opacity:.96}
+#toolbar button{width:28px;height:26px;padding:0;display:inline-flex;align-items:center;justify-content:center;font-weight:600}
+#toolbar svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linejoin:round;stroke-linecap:round}
+#toolbar svg .f{fill:currentColor;fill-opacity:.55;stroke:none}
+#toolbar .sep{width:1px;align-self:stretch;background:var(--line);margin:2px 3px}
+#legend{position:absolute;left:8px;top:112px;max-width:230px;max-height:calc(100% - 175px);overflow:hidden;padding:5px 8px;border-radius:6px;
+  background:var(--panel);border:1px solid var(--line);font-size:11.5px;pointer-events:none;opacity:.95}
+#legend:empty{display:none}
+#legend .ttl{font-weight:600;margin-bottom:3px}
+#legend .lg{display:flex;align-items:center;gap:6px;margin:1px 0}
+#legend .sw{flex:0 0 14px;height:14px;border:1px solid var(--line);border-radius:2px}
+#legend .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row label.wide{flex:0 0 auto;max-width:118px}
 #err{position:absolute;inset:0;display:none;align-items:center;justify-content:center;text-align:center;padding:30px;font-size:14px}
 #split{flex:0 0 5px;cursor:col-resize;background:var(--line);opacity:.5}
 #split:hover{opacity:1;background:var(--accent)}
@@ -54,6 +72,7 @@ select{background:var(--box);border:1px solid var(--line);border-radius:4px;padd
 .lit input[type=color]{width:18px;height:18px;padding:0;border:1px solid var(--line);background:none;cursor:pointer;flex:0 0 18px}
 .lit .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lit .pc{flex:0 0 38px;text-align:right;font-size:11px;opacity:.75;font-variant-numeric:tabular-nums}
+.lit .pc.dim{opacity:1;font-weight:700;color:var(--accent)}
 .lit .ey{flex:0 0 16px;width:16px;height:16px;margin:0;cursor:pointer}
 .hint{opacity:.7;font-size:11px;margin:4px 0 0}
 .lit img.pt{flex:0 0 26px;width:26px;height:18px;border:1px solid var(--line);background:#fff;object-fit:cover}
@@ -70,6 +89,8 @@ select{background:var(--box);border:1px solid var(--line);border-radius:4px;padd
 .row input[type=color]{flex:0 0 28px;width:28px;height:20px;padding:0;border:1px solid var(--line);background:none}
 .row select{flex:1;min-width:0}
 #fform.off{opacity:.45}
+.row input[type=text].wideinp{flex:1;min-width:0}
+.fi .ds.wb{flex:0 0 auto}
 .flab{font-weight:600}
 </style>
 </head>
@@ -79,6 +100,16 @@ select{background:var(--box);border:1px solid var(--line);border-radius:4px;padd
     <canvas id="gl" tabindex="0"></canvas>
     <div id="labels"></div>
     <canvas id="gizmo" width="192" height="192"></canvas>
+    <div id="toolbar" role="toolbar" aria-label="Views">
+      <button data-v="fit" title="Fit the model to the window"><svg viewBox="0 0 24 24"><path d="M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5"/><rect x="8" y="8" width="8" height="8"/></svg></button>
+      <button data-v="iso" title="3D view"><svg viewBox="0 0 24 24"><path d="M12 2 21 7 21 17 12 22 3 17 3 7Z"/><path d="M3 7 12 12 21 7M12 12V22"/></svg></button>
+      <button data-v="top" title="View from above"><svg viewBox="0 0 24 24"><path class="f" d="M12 2 21 7 12 12 3 7Z"/><path d="M12 2 21 7 21 17 12 22 3 17 3 7Z"/><path d="M3 7 12 12 21 7M12 12V22"/></svg></button>
+      <button data-v="B" title="View from below"><svg viewBox="0 0 24 24"><path class="f" d="M3 17 12 12 21 17 12 22Z"/><path d="M12 2 21 7 21 17 12 22 3 17 3 7Z"/><path d="M3 17 12 12 21 17M12 12V2"/></svg></button>
+      <span class="sep"></span>
+      <button data-v="S" title="View from the south">S</button><button data-v="N" title="View from the north">N</button>
+      <button data-v="E" title="View from the east">E</button><button data-v="W" title="View from the west">W</button>
+    </div>
+    <div id="legend"></div>
     <div id="status"></div>
     <div id="err"></div>
     <button id="ptoggle" title="Show / hide the side panel">Panel &#9656;</button>
@@ -90,37 +121,48 @@ select{background:var(--box);border:1px solid var(--line);border-radius:4px;padd
     <fieldset id="gfs"><legend>Models</legend><div id="groups"></div></fieldset>
 
     <fieldset><legend>View</legend>
-      <div class="btns" style="margin-top:2px">
-        <button data-v="fit">Fit</button><button data-v="iso">3D</button><button data-v="top">Top</button>
-        <button data-v="S">From S</button><button data-v="N">From N</button>
-        <button data-v="E">From E</button><button data-v="W">From W</button>
-      </div>
       <div class="row"><label for="zs">Vertical scale</label><input id="zs" type="range" min="0.5" max="30" step="0.5"><span class="val" id="zsv"></span></div>
       <div class="row"><label for="proj">Projection</label>
         <select id="proj"><option value="p">Perspective</option><option value="o">Orthographic</option></select></div>
-      <div class="row"><label for="bgsel">Background</label>
-        <select id="bgsel"><option value="">Light grey</option><option value="white">White</option><option value="dark">Dark</option></select></div>
+      <div class="row"><label for="bgsel" class="wide" title="One setting for the look of the model: the labels, the grid and the panel turn light or dark with the colour">Model background color</label>
+        <select id="bgsel"><option value="">Light grey</option><option value="white">White</option><option value="dark">Dark</option><option value="custom">Custom</option></select>
+        <input type="color" id="bgcol" value="#e9eaee" title="Colour of the model background (it fades into a darker / lighter shade towards the bottom)"></div>
+      <label class="chk"><input type="checkbox" id="legchk" checked> Legend on the model</label>
+      <div class="row"><label for="shade" title="Smooth: the normals of curved surfaces are averaged (sharp corners of blocks and faults stay sharp). Flat: every triangle has its own shade.">Shading</label>
+        <select id="shade"><option value="1">Smooth surfaces</option><option value="0">Flat (faceted)</option></select></div>
+      <div class="row"><label for="spec" title="Soft highlight of the surfaces (rocks are matt: keep it low)">Specular</label><input id="spec" type="range" min="0" max="100" step="1" value="8"><span class="val" id="specv"></span></div>
+      <div class="row"><label for="dsh" title="The lower parts of the model are a little darker: more depth when the model is rotated">Depth shading</label><input id="dsh" type="range" min="0" max="60" step="1" value="12"><span class="val" id="dshv"></span></div>
       <label class="chk"><input type="checkbox" id="edges"> Edges</label>
+      <div class="row" id="edgerow"><label for="edgek" title="Unit outlines: only the borders of the bodies and their sharp bends. Mesh wireframe: every edge of the faces.">Edge style</label>
+        <select id="edgek"><option value="unit">Unit outlines</option><option value="all">Mesh wireframe</option></select></div>
+      <div class="hint" id="edgenote" style="display:none"></div>
       <label class="chk" id="texrow" title="Hatching patterns of the lithologies (the patterns chosen in tab 2 of the plugin)"><input type="checkbox" id="tex"> Lithology textures (hatching)</label>
       <div class="row" id="texsrow"><label for="texs">Texture size</label><input id="texs" type="range" min="20" max="400" step="5" value="100"><span class="val" id="texsv">100%</span></div>
+      <div class="row" id="texprow"><label for="texp">Pattern strength</label><input id="texp" type="range" min="0" max="100" step="1" value="90"><span class="val" id="texpv"></span></div>
+      <div class="row" id="texfrow"><label for="texf" title="Soft fill: the colour under the pattern is made paler (or darker for light lines), so dense patterns stay readable on strong colours">Pattern display</label>
+        <select id="texf"><option value="0">Normal</option><option value="1">Soft fill + crisp pattern</option></select></div>
       <label class="chk"><input type="checkbox" id="grid" checked> Grid, bounding box and elevation scale</label>
     </fieldset>
 
     <fieldset><legend>Layers (lithology)</legend>
+      <div class="row"><input id="lfilt" type="text" class="wideinp" placeholder="Filter layers..." autocomplete="off" spellcheck="false">
+        <select id="lsort" title="Order of the list"><option value="data">Data order</option><option value="az">A - Z</option><option value="size">Largest first</option><option value="sel">Selected first</option></select></div>
       <div id="layers"></div>
       <div class="hint">Tick = visible. Click a row (or a layer in the model) to select it; Ctrl / Shift for several.</div>
       <div class="btns">
-        <button id="selall">Select all</button><button id="selnone">Clear selection</button>
+        <button id="selall">Select all</button><button id="selinv">Invert selection</button><button id="selnone">Clear selection</button>
         <button id="hidesel">Hide selected</button><button id="showsel">Show selected</button>
         <button id="onlysel">Show only selected</button><button id="showall">Show all</button>
       </div>
+      <label class="chk" title="The selected layers are drawn a little brighter and outlined"><input type="checkbox" id="hilite" checked> Highlight the selected layers</label>
     </fieldset>
 
     <fieldset class="closed"><legend>Opacity of layers</legend>
       <div id="opinfo"></div>
       <div class="row"><label for="op">Opacity</label><input id="op" type="range" min="0" max="100" step="5" value="100"><span class="val" id="opv">100%</span></div>
-      <div class="btns"><button id="opreset">Selected: opaque</button><button id="opall">All layers: opaque</button></div>
-      <div class="hint">The slider changes the selected layers (all layers when nothing is selected).</div>
+      <div class="btns"><button id="opreset">Selected: opaque</button><button id="opall">Reset opacity</button></div>
+      <label class="chk" title="While some layers are selected, the other ones are drawn at 20 % opacity (the sliders are not changed)"><input type="checkbox" id="ghost"> Dim unselected layers</label>
+      <div class="hint">The slider changes the selected layers (all layers when nothing is selected). A layer with an opacity under 100 % has its value in blue.</div>
     </fieldset>
 
     <fieldset class="closed"><legend>Section plane (cut)</legend>
@@ -169,12 +211,38 @@ select{background:var(--box);border:1px solid var(--line);border-radius:4px;padd
       <div class="row"><label for="bhm">Traces</label>
         <select id="bhm"><option value="2">On top</option><option value="1">Normal</option><option value="0">Hidden</option></select></div>
       <label class="chk"><input type="checkbox" id="bhl" checked> Names</label>
+      <div class="row"><label for="bhsz">Label size</label>
+        <select id="bhsz"><option value="small">Small</option><option value="medium">Medium</option><option value="large">Large</option></select></div>
+      <label class="chk"><input type="checkbox" id="bhd"> Depth in the labels</label>
+      <div class="row"><input id="bhf" type="text" class="wideinp" placeholder="Filter boreholes by name..." autocomplete="off" spellcheck="false"></div>
+      <div class="fl" id="bhlist"></div>
+      <div class="btns"><button id="bhfocus" title="Centre the camera on the selected borehole">Focus on selected</button><button id="bhclear">Clear</button></div>
+      <div class="hint">Click a borehole to highlight its trace; double-click to focus the camera on it. With many boreholes the names that would overlap are hidden.</div>
+    </fieldset>
+
+    <fieldset class="closed"><legend>Navigation</legend>
+      <div class="row"><label for="sens" title="Multiplies the speed of rotating, panning and zooming">Sensitivity</label><input id="sens" type="range" min="20" max="300" step="5" value="100"><span class="val" id="sensv"></span></div>
+      <label class="chk"><input type="checkbox" id="invy"> Invert vertical rotation</label>
+      <label class="chk"><input type="checkbox" id="zcur" checked> Zoom towards the cursor</label>
+      <label class="chk"><input type="checkbox" id="nobelow"> Do not rotate below the model</label>
+      <div class="hint">Keys (the model has the focus): arrows rotate, Shift + arrows pan, + / - zoom, F or R fit, 1-6: 3D, top, S, E, N, W, B from below, [ or Backspace the previous view, Esc clears the selection.
+        Click a letter of the axes picture (top left) to look along that axis (Shift: from the opposite side).</div>
+    </fieldset>
+
+    <fieldset class="closed"><legend>Camera views</legend>
+      <div class="row"><input id="vname" type="text" class="wideinp" maxlength="60" placeholder="Name of the view" autocomplete="off"><button id="vsave" title="Save the current view (camera, vertical scale, section plane)">Save view</button></div>
+      <div class="fl" id="vlist"></div>
+      <div class="btns"><button id="vupd" title="Replace the selected view by the current one">Update</button><button id="vren" title="Give the selected view the name from the box above">Rename</button><button id="vdel">Delete</button><button id="vback" title="Return to the previous view ([ or Backspace)">Back view</button></div>
+      <div class="btns"><button id="vexp" title="Save the views to a JSON file">Export views</button><button id="vimp" title="Add the views of a JSON file">Import views</button></div>
+      <input id="vfile" type="file" accept=".json,application/json" hidden>
+      <label class="chk"><input type="checkbox" id="vanim" checked> Smooth transition</label>
+      <div class="hint">Views are remembered in this web browser for this model.</div>
     </fieldset>
 
     <fieldset class="closed"><legend>Export</legend>
       <div class="btns" style="margin-top:2px"><button id="shot">Save PNG</button></div>
       <div class="hint">Left button: rotate &middot; right button / Shift: pan &middot; wheel: zoom &middot;
-        double-click: centre on the point &middot; F: fit, T: top.</div>
+        double-click: centre on the point &middot; F: fit, T: top (more keys: see Navigation).</div>
     </fieldset>
   </aside>
 </div>
@@ -208,6 +276,7 @@ canvas.addEventListener('webglcontextlost', ev => {
 canvas.addEventListener('webglcontextrestored', () => {
   // sessionStorage (this tab and this file only), not window.name, which would follow the tab to other sites
   try { sessionStorage.setItem(FAULT_KEEP, JSON.stringify(window.__getFaults ? window.__getFaults() : [])); } catch (e) { /* the faults of the file are kept */ }
+  try { sessionStorage.setItem('__borehole_views__:', JSON.stringify(window.__getViews ? window.__getViews() : [])); } catch (e) { /* the views are also in localStorage */ }
   location.reload();
 });
 $('title').textContent = S.title || '3D model';
@@ -268,10 +337,12 @@ window.__test = {mul, inv, lookAt, persp};
 // ------------------------------------------------------------------ shaders
 const VS = `#version 300 es
 in vec3 aPos;
+in vec3 aSN;                       // smoothed normal in world coordinates (0 when the mesh has none: flat shading)
 uniform mat4 uV; uniform mat4 uP; uniform float uZs;
-out vec3 vWorld; out vec3 vPosV; out vec3 vWS;
+out vec3 vWorld; out vec3 vPosV; out vec3 vWS; out vec3 vSN;
 void main(){
   vWorld = aPos;
+  vSN = aSN;
   vWS = vec3(aPos.xy, aPos.z * uZs);
   vec4 v = uV * vec4(aPos.x, aPos.y, aPos.z * uZs, 1.0);
   vPosV = v.xyz;
@@ -279,7 +350,10 @@ void main(){
 }`;
 const FS = `#version 300 es
 precision highp float;
-in vec3 vWorld; in vec3 vPosV; in vec3 vWS;
+in vec3 vWorld; in vec3 vPosV; in vec3 vWS; in vec3 vSN;
+uniform float uSmooth; uniform float uSpec; uniform float uShin; uniform float uGloss; uniform float uPatStr; uniform float uSoft;
+uniform mat4 uV; uniform float uZs;
+uniform float uLightLines; uniform float uDepth; uniform vec2 uZr; uniform float uHi; uniform float uOrtho;
 uniform mediump sampler2DArray uTex; uniform float uTexLayer; uniform float uTexScale; uniform float uTexAsp; uniform float uTexZ; uniform vec3 uTexLine;
 uniform vec3 uColor; uniform float uAlpha; uniform int uMode; uniform vec2 uId;
 uniform int uClipAxis; uniform float uClipPos; uniform float uClipSign;
@@ -305,38 +379,53 @@ void main(){
     return;
   }
   if (uMode == 2) { o0 = vec4(uColor, uAlpha); o1 = vec4(0.0); return; }
+  // Flat normals come from the screen derivatives and always face the viewer.  The smoothed ones come with the
+  // vertices (world coordinates, no vertical scale): under the vertical scale a normal is divided, not multiplied.
+  vec3 dWx = dFdx(vWorld), dWy = dFdy(vWorld);
   vec3 n = safeNormal(cross(dFdx(vPosV), dFdy(vPosV)));
+  vec3 wn = safeNormal(cross(dWx, dWy));          // the true (unscaled) world normal facing the viewer
+  float sl = length(vSN);
+  if (uSmooth > 0.5 && sl > 0.05) {
+    vec3 sw = vSN / sl;
+    vec3 sv = safeNormal(mat3(uV) * vec3(sw.xy, sw.z / uZs));
+    if (dot(sv, n) < 0.0) { sv = -sv; sw = -sw; }
+    n = sv; wn = sw;
+  }
   vec3 L1 = normalize(vec3(-0.35, 0.55, 0.75));
   vec3 L2 = normalize(vec3(0.6, -0.2, 0.5));
-  // the true (unscaled) geometry: the hatching neither stretches nor switches between the plan and
-  // the wall projection when the vertical scale slider is moved
-  vec3 dWx = dFdx(vWorld), dWy = dFdy(vWorld);
-  vec3 wn = safeNormal(cross(dWx, dWy));
-  // the extra light goes to faces that are horizontal in the WORLD (not to those facing the camera)
-  float l = 0.38 + 0.50 * max(dot(n, L1), 0.0) + 0.22 * max(dot(n, L2), 0.0) + 0.12 * abs(wn.z);
-  vec3 col = uColor;
+  // sky light from above, ground light from below; the extra light goes to faces that are horizontal in the WORLD
+  float hemi = mix(0.30, 0.44, clamp(wn.z * 0.5 + 0.5, 0.0, 1.0));
+  float l = hemi + 0.50 * max(dot(n, L1), 0.0) + 0.22 * max(dot(n, L2), 0.0) + 0.10 * abs(wn.z);
+  vec3 vd = uOrtho > 0.5 ? vec3(0.0, 0.0, 1.0) : normalize(-vPosV);
+  float spec = uSpec * uGloss * pow(max(dot(n, normalize(L1 + vd)), 0.0), uShin);
+  vec3 base = uColor;
+  if (uTexLayer >= 0.0 && uSoft > 0.0)            // soft fill: the colour under the pattern gives way to the lines
+    base = mix(base, uLightLines > 0.5 ? vec3(0.0) : vec3(1.0), 0.40 * uSoft);
+  float hz = clamp((vWorld.z - uZr.x) / max(uZr.y - uZr.x, 1e-3), 0.0, 1.0);
+  vec3 col = base * min(l, 1.15) * (1.0 - uDepth * (1.0 - hz));
   if (uTexLayer >= 0.0) {          // pattern in world coordinates: plan view on tops, along the wall on vertical faces
     vec2 t = vec2(-wn.y, wn.x);
     float tl = length(t);
     t = tl > 1e-4 ? t / tl : vec2(1.0, 0.0);
     if (t.x < -1e-3 || (abs(t.x) <= 1e-3 && t.y < 0.0)) t = -t;
-    // Everything that is not steep (slope under about 72 degrees, tops AND undersides, also the sloping
-    // surfaces of the full model) gets the pattern from above: it lies horizontally and keeps one
-    // direction.  Mapped "along the face", the pattern would turn with every bend of a curved surface.
-    bool plan = abs(wn.z) > 0.3;
-    vec2 uv = plan ? vWorld.xy : vec2(dot(vWorld.xy, t), vWorld.z);
-    // explicit derivatives of the chosen mapping: no jump of uv between the neighbouring pixels of a
-    // top / wall edge can select the coarsest mip level (dark line along the edge)
+    // Faces that are not steep (tops AND undersides, also the sloping surfaces of the full model) get the
+    // pattern from above: it lies horizontally and keeps one direction.  Between the plan and the wall
+    // projection (slopes of about 13 to 29 degrees from the horizontal) the two are blended, so a slope has
+    // no sharp seam of the hatching.  Each projection has its own derivatives: no jump of uv between the
+    // neighbouring pixels can select the coarsest mip level (dark line along an edge).
+    float wPlan = smoothstep(0.22, 0.48, abs(wn.z));
     // size of one tile in metres: square on the plan; on a wall the vertical side is 1 / (vertical
     // scale) of the horizontal one, so the pattern looks undistorted (square on the screen) at any
     // vertical scale - as in the 2D sections
-    vec2 sc = uTexScale * vec2(uTexAsp, plan ? 1.0 : uTexZ);
-    vec2 gx = (plan ? dWx.xy : vec2(dot(dWx.xy, t), dWx.z)) / sc;
-    vec2 gy = (plan ? dWy.xy : vec2(dot(dWy.xy, t), dWy.z)) / sc;
-    float a = textureGrad(uTex, vec3(uv / sc, uTexLayer), gx, gy).a;
-    col = mix(col, uTexLine, a * 0.9);        // dark lines, or light ones on a dark colour (lightLines)
+    vec2 scP = uTexScale * vec2(uTexAsp, 1.0), scW = uTexScale * vec2(uTexAsp, uTexZ);
+    float aP = textureGrad(uTex, vec3(vWorld.xy / scP, uTexLayer), dWx.xy / scP, dWy.xy / scP).a;
+    vec2 uvW = vec2(dot(vWorld.xy, t), vWorld.z);
+    float aW = textureGrad(uTex, vec3(uvW / scW, uTexLayer),
+                           vec2(dot(dWx.xy, t), dWx.z) / scW, vec2(dot(dWy.xy, t), dWy.z) / scW).a;
+    col = mix(col, uTexLine, mix(aW, aP, wPlan) * clamp(uPatStr, 0.0, 1.0));   // dark lines, or light ones on a dark colour
   }
-  o0 = vec4(col * min(l, 1.15), uAlpha);
+  if (uHi > 0.5) col = (col - 0.5) * 1.10 + 0.55;                 // a selected layer: a little brighter and stronger
+  o0 = vec4(clamp(col + vec3(spec), 0.0, 1.0), uAlpha);
   o1 = vec4(0.0);
 }`;
 function compile(type, src) {
@@ -350,11 +439,13 @@ try {
   gl.attachShader(prog, compile(gl.VERTEX_SHADER, VS));
   gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FS));
   gl.bindAttribLocation(prog, 0, 'aPos');
+  gl.bindAttribLocation(prog, 1, 'aSN');
   gl.linkProgram(prog);
   if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
 } catch (e) { fail('Shader error: ' + e.message); return; }
 const U = {};
-['uV', 'uP', 'uZs', 'uColor', 'uAlpha', 'uMode', 'uId', 'uClipAxis', 'uClipPos', 'uClipSign', 'uTex', 'uTexLayer', 'uTexScale', 'uTexAsp', 'uTexZ', 'uTexLine']
+['uV', 'uP', 'uZs', 'uColor', 'uAlpha', 'uMode', 'uId', 'uClipAxis', 'uClipPos', 'uClipSign', 'uTex', 'uTexLayer', 'uTexScale', 'uTexAsp', 'uTexZ', 'uTexLine',
+  'uSmooth', 'uSpec', 'uShin', 'uGloss', 'uPatStr', 'uSoft', 'uLightLines', 'uDepth', 'uZr', 'uHi', 'uOrtho']
   .forEach(n => U[n] = gl.getUniformLocation(prog, n));
 
 // ------------------------------------------------------------------ data
@@ -366,6 +457,13 @@ function b64(s, T) {
 }
 const colors = Object.assign({}, S.colors);
 const lithos = [];
+// how shiny a rock is drawn (multiplies the Specular slider): hard, dense rocks and coal shine a little, soft sediments are matt
+function glossOf(name) {
+  const n = String(name).toLowerCase();
+  if (/coal|uhl|lignit|granit|gneis|basalt|\u010dedi|cedi|quartz|kvarc|k\u0159emen|marble|mramor|diabas|gabr|andesit|porfyr/.test(n)) return 1.8;
+  if (/clay|jil|\bjl|sand|p\u00edsek|pisek|silt|soil|humus|loess|dirt|peat|raselin|fill|n\u00e1syp|nasyp/.test(n)) return 0.3;
+  return 1.0;
+}
 let bmin = [Infinity, Infinity, Infinity], bmax = [-Infinity, -Infinity, -Infinity];
 const meshes = S.meshes.map((m, i) => {
   const pos = b64(m.pos, Float32Array);
@@ -373,18 +471,23 @@ const meshes = S.meshes.map((m, i) => {
     const v = pos[k + a]; if (v < bmin[a]) bmin[a] = v; if (v > bmax[a]) bmax[a] = v;
   }
   const vbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferData(gl.ARRAY_BUFFER, pos, gl.STATIC_DRAW);
+  const nrmData = b64(m.nrm, Int8Array);                 // smoothed normals (none: flat shading of this mesh)
+  let nbo = null;
+  if (nrmData.length === pos.length) { nbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, nbo); gl.bufferData(gl.ARRAY_BUFFER, nrmData, gl.STATIC_DRAW); }
   const mk = idx => {
     const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    if (nbo) { gl.bindBuffer(gl.ARRAY_BUFFER, nbo); gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.BYTE, true, 0, 0); }
     const ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
     gl.bindVertexArray(null); return vao;
   };
-  const tri = b64(m.tri, Uint32Array), edg = b64(m.edge, Uint32Array);
+  const tri = b64(m.tri, Uint32Array), edg = b64(m.edge, Uint32Array), unt = b64(m.unit, Uint32Array);
   if (!colors[m.litho]) colors[m.litho] = '#888888';
   if (lithos.indexOf(m.litho) < 0) lithos.push(m.litho);
   let cx = 0, cy = 0, cz = 0; const nv = pos.length / 3 || 1;
   for (let k = 0; k < pos.length; k += 3) { cx += pos[k]; cy += pos[k + 1]; cz += pos[k + 2]; }
-  return {group: m.group, litho: m.litho, vaoT: mk(tri), nT: tri.length, vaoE: edg.length ? mk(edg) : null, nE: edg.length, id: i + 1,
+  return {group: m.group, litho: m.litho, vaoT: mk(tri), nT: tri.length, vaoE: edg.length ? mk(edg) : null, nE: edg.length,
+    vaoU: unt.length ? mk(unt) : null, nU: unt.length, id: i + 1, gloss: glossOf(m.litho),
     c: [cx / nv, cy / nv, cz / nv], tex: -1, asp: 1, pos, tri, mk, chunks: null};
 });
 for (let a = 0; a < 3; a++) if (!isFinite(bmin[a])) { bmin[a] = 0; bmax[a] = 1; }
@@ -475,21 +578,31 @@ function texAsp(litho) { const c = (S.litho_tex || {})[litho]; const t = (S.tex 
 
 meshes.forEach(m => { m.tex = texOf(m.litho); m.asp = texAsp(m.litho); });
 // ------------------------------------------------------------------ state
+const DEF = (S.defaults && typeof S.defaults === 'object') ? S.defaults : {};      // start values (checked by the plugin)
+function dnum(k, d, lo, hi) { const v = DEF[k]; return typeof v === 'number' && isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d; }
 const st = {
-  fLabels: true, zs: 1, edges: !!S.edges_on, grid: true, ortho: false, bg: '', clipAxis: -1, clipFlip: false, clipFrac: 0.5,
-  bhMode: 2, bhNames: true, vis: {}, gvis: {}, op: {}, sel: [], tex: false, texSize: 100
+  fLabels: true, zs: 1, edges: !!S.edges_on, grid: true, ortho: false, bg: '', bgHex: '#e9eaee', dark: false, legend: true, clipAxis: -1, clipFlip: false, clipFrac: 0.5,
+  bhMode: 2, bhNames: true, vis: {}, gvis: {}, op: {}, sel: [], tex: false, texSize: 100,
+  smooth: DEF.shading !== 'flat', spec: dnum('specular', 0.08, 0, 1), depth: dnum('depth_shade', 0.12, 0, 0.6),
+  patStr: dnum('pattern_strength', 0.9, 0, 1), soft: DEF.pattern_fill === 'soft',
+  edgeKind: S.edge_kinds === 'unit' ? 'unit' : 'all', ghost: false, focus: true,
+  sens: dnum('nav_sensitivity', 1, 0.2, 3), invY: DEF.invert_y === true, zcur: true, noBelow: false,
+  bhSize: ['small', 'medium', 'large'].indexOf(DEF.label_size) >= 0 ? DEF.label_size : 'medium', bhDepth: false, bhSel: -1
 };
 lithos.forEach(l => { st.vis[l] = true; st.op[l] = 1; });
 (S.groups || []).forEach(g => st.gvis[g] = true);
 { const r = horiz / sizeZ; st.zs = r <= 3 ? 1 : Math.min(30, Math.max(1, Math.round(r / 3 * 2) / 2)); }
-const cam = {az: -0.6, el: 0.5, dist: 1, target: [0, 0, 0], fov: 45 * Math.PI / 180, ortho: false};
+if (dnum('z_scale', 0, 0, 30) >= 0.5) st.zs = Math.round(dnum('z_scale', 1, 0.5, 30) * 2) / 2;
+const cam = {az: -0.6, el: 0.5, dist: 1, target: [0, 0, 0], fov: 45 * Math.PI / 180, ortho: DEF.ortho === true};
+const opOf = l => (st.ghost && st.sel.length && st.sel.indexOf(l) < 0) ? Math.min(st.op[l], 0.2) : st.op[l];   // drawn opacity
 function radius() { return 0.5 * Math.hypot(sizeX, sizeY, sizeZ * st.zs); }
 function center() { return [(bmin[0] + bmax[0]) / 2, (bmin[1] + bmax[1]) / 2, (bmin[2] + bmax[2]) / 2 * st.zs]; }
 function fit() { cam.target = center(); cam.dist = radius() / Math.sin(cam.fov / 2) * 1.05; dirty(); }
 function setView(az, el) { cam.az = az; cam.el = el; fit(); }
 
-let dirtyFlag = true;
-function dirty() { dirtyFlag = true; }
+let dirtyFlag = true, ver = 0;
+function dirty() { dirtyFlag = true; ver++; }
+function clampEl(v) { return Math.max(st.noBelow ? 0.0 : -1.55, Math.min(1.55, v)); }
 
 // ------------------------------------------------------------------ camera matrices
 function eyePos() {
@@ -525,7 +638,8 @@ function clipUniforms() {
     gl.uniform1f(U.uClipSign, st.clipFlip ? -1 : 1);
   }
 }
-function visible(m) { return st.vis[m.litho] && st.gvis[m.group] !== false && st.op[m.litho] > 0.001; }
+function visible(m) { return st.vis[m.litho] && st.gvis[m.group] !== false && opOf(m.litho) > 0.001; }
+const PICK_MIN_OP = 0.08;          // a layer more transparent than this cannot be clicked: the click goes to what is behind
 
 // ------------------------------------------------------------------ picking target
 let fbo = null, fbTex0 = null, fbTex1 = null, fbDepth = null, fbW = 0, fbH = 0;
@@ -549,19 +663,35 @@ function ensureFbo() {
 }
 
 // ------------------------------------------------------------------ drawing
-function bgColor() { return st.bg === 'dark' ? [0.114, 0.125, 0.149] : st.bg === 'white' ? [1, 1, 1] : [0.914, 0.918, 0.933]; }
+// ---- the background of the model: ONE colour ("Model background color"); the labels, the grid and the panel
+// turn light or dark with its brightness, and it fades into a shade towards the bottom (as in the other plugin)
+const BG_PRESETS = {'': '#e9eaee', white: '#ffffff', dark: '#1d2026'};
+function hexToRgb(h) { const n = parseInt(h.slice(1, 7), 16); return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255]; }
+function relLum(c) {
+  const lin = v => v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  return 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+}
+function bgColor() { return hexToRgb(st.bgHex); }
+function bgBottom(c) { return st.dark ? c.map(v => Math.min(1, v * 1.2 + 0.02)) : c.map(v => v / 1.15); }
 function setCommon() {
   gl.useProgram(prog);
   gl.uniformMatrix4fv(U.uV, false, V); gl.uniformMatrix4fv(U.uP, false, P); gl.uniform1f(U.uZs, st.zs);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D_ARRAY, texArr);
   gl.uniform1i(U.uTex, 0); gl.uniform1f(U.uTexScale, texBase * st.texSize / 100); gl.uniform1f(U.uTexZ, 1.0 / st.zs);
+  gl.uniform1f(U.uSmooth, st.smooth ? 1 : 0); gl.uniform1f(U.uSpec, st.spec); gl.uniform1f(U.uShin, 24);
+  gl.uniform1f(U.uPatStr, st.patStr); gl.uniform1f(U.uSoft, st.soft ? 1 : 0); gl.uniform1f(U.uDepth, st.depth);
+  gl.uniform2f(U.uZr, bmin[2], bmax[2]); gl.uniform1f(U.uOrtho, cam.ortho ? 1 : 0);
 }
 // A lithology is ONE mesh, so sorting whole meshes by their centre draws far parts of a layer
 // over near ones.  For transparent drawing every mesh is therefore cut (once) into spatial
 // chunks by the centres of its triangles, and the chunks of all meshes are sorted together.
 function chunksOf(m) {
   if (m.chunks) return m.chunks;
-  const pos = m.pos, tri = m.tri, N = 6, NZ = 3;
+  const pos = m.pos, tri = m.tri;
+  // about 4000 triangles per chunk: a small mesh is one chunk, a huge one is cut finer (fewer draw calls than
+  // a fixed grid for small meshes, better depth sorting of the transparent parts for big ones)
+  const want = Math.max(1, Math.ceil(tri.length / 3 / 4000));
+  const N = Math.max(1, Math.min(12, Math.round(Math.sqrt(want / 2)))), NZ = Math.max(1, Math.min(6, Math.round(want / (N * N))));
   let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   for (let k = 0; k < pos.length; k += 3) for (let a = 0; a < 3; a++) {
     if (pos[k + a] < lo[a]) lo[a] = pos[k + a]; if (pos[k + a] > hi[a]) hi[a] = pos[k + a];
@@ -584,31 +714,40 @@ function chunksOf(m) {
   return m.chunks;
 }
 function drawMeshes(mode) {
-  const list = meshes.filter(visible);
+  const list = meshes.filter(m => visible(m) && (mode !== 1 || opOf(m.litho) >= PICK_MIN_OP));
   gl.uniform1i(U.uMode, mode); clipUniforms();
   const one = (m, ch) => {
     const mc = hex(colors[m.litho]);
     gl.uniform3fv(U.uColor, mc); gl.uniform3fv(U.uTexLine, lightLines(mc) ? TEX_LIGHT : TEX_DARK);
     gl.uniform1f(U.uTexLayer, st.tex ? m.tex : -1); gl.uniform1f(U.uTexAsp, m.asp);
+    gl.uniform1f(U.uLightLines, lightLines(mc) ? 1 : 0); gl.uniform1f(U.uGloss, m.gloss);
+    gl.uniform1f(U.uHi, st.focus && st.sel.length && st.sel.indexOf(m.litho) >= 0 ? 1 : 0);
     gl.uniform2f(U.uId, (m.id & 255) / 255, (m.id >> 8) / 255);
     gl.bindVertexArray(ch ? ch.vao : m.vaoT); gl.drawElements(gl.TRIANGLES, ch ? ch.n : m.nT, gl.UNSIGNED_INT, 0);
   };
   gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1, 1);
   if (mode === 1) { gl.uniform1f(U.uAlpha, 1); list.forEach(m => one(m)); gl.disable(gl.POLYGON_OFFSET_FILL); return; }
-  const opaque = list.filter(m => st.op[m.litho] >= 0.999);
-  const clear = list.filter(m => st.op[m.litho] < 0.999 && st.op[m.litho] > 0.001);
+  const opaque = list.filter(m => opOf(m.litho) >= 0.999);
+  const clear = list.filter(m => opOf(m.litho) < 0.999 && opOf(m.litho) > 0.001);
   gl.uniform1f(U.uAlpha, 1); opaque.forEach(m => one(m));
   gl.disable(gl.POLYGON_OFFSET_FILL);
-  if (st.edges) {                 // before the transparent layers, so that they are blended over the edges
+  const edgeSet = m => (st.edgeKind === 'unit' && m.vaoU) || !m.vaoE ? (m.vaoU ? {v: m.vaoU, n: m.nU} : null) : {v: m.vaoE, n: m.nE};
+  const wantHi = st.focus && st.sel.length > 0;
+  if (st.edges || wantHi) {       // before the transparent layers, so that they are blended over the edges
     gl.uniform1i(U.uMode, 2);
     gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    for (const m of list) if (m.vaoE && st.op[m.litho] > 0.001) {
-      const c = hex(colors[m.litho]); gl.uniform3f(U.uColor, c[0] * 0.45, c[1] * 0.45, c[2] * 0.45);
-      gl.uniform1f(U.uAlpha, Math.max(st.op[m.litho], 0.25));
+    for (const m of list) {
+      const hi = wantHi && st.sel.indexOf(m.litho) >= 0;
+      if (!st.edges && !hi) continue;
+      const es = hi ? ((m.vaoU && {v: m.vaoU, n: m.nU}) || edgeSet(m)) : edgeSet(m);
+      if (!es || opOf(m.litho) <= 0.001) continue;
+      const c = hex(colors[m.litho]);
+      if (hi) gl.uniform3f(U.uColor, 1.0, 0.55, 0.1); else gl.uniform3f(U.uColor, c[0] * 0.45, c[1] * 0.45, c[2] * 0.45);
+      gl.uniform1f(U.uAlpha, hi ? 1 : Math.max(opOf(m.litho), 0.25));
       // edges of a transparent layer are tested against the depth but do not write it: the far edges of
       // a see-through body would otherwise hide the transparent faces lying behind them
-      gl.depthMask(st.op[m.litho] >= 0.999);
-      gl.bindVertexArray(m.vaoE); gl.drawElements(gl.LINES, m.nE, gl.UNSIGNED_INT, 0);
+      gl.depthMask(opOf(m.litho) >= 0.999);
+      gl.bindVertexArray(es.v); gl.drawElements(gl.LINES, es.n, gl.UNSIGNED_INT, 0);
     }
     gl.depthMask(true);
     gl.disable(gl.BLEND);
@@ -630,7 +769,7 @@ function drawMeshes(mode) {
     for (const p of parts) {
       if (p.g) { drawFaultPlane(p.g, p.outline ? -1 : p.cell); continue; }
       gl.uniform1i(U.uMode, 0);
-      gl.uniform1f(U.uAlpha, st.op[p.m.litho]); one(p.m, p.ch);
+      gl.uniform1f(U.uAlpha, opOf(p.m.litho)); one(p.m, p.ch);
     }
     gl.depthMask(true); gl.disable(gl.BLEND); gl.disable(gl.POLYGON_OFFSET_FILL);
     clipUniforms();
@@ -639,7 +778,7 @@ function drawMeshes(mode) {
 }
 function drawLines() {
   gl.uniform1i(U.uMode, 2); gl.uniform1i(U.uClipAxis, -1); gl.uniform1f(U.uAlpha, 1);
-  const dark = st.bg === 'dark';
+  const dark = st.dark;
   if (st.grid) {
     const c = dark ? 0.45 : 0.62; gl.uniform3f(U.uColor, c, c, c + 0.02);
     gl.bindVertexArray(gridVao); gl.drawArrays(gl.LINES, 0, gridCount);
@@ -649,8 +788,33 @@ function drawLines() {
     gl.uniform3f(U.uColor, dark ? 1 : 0.05, dark ? 1 : 0.05, dark ? 1 : 0.05);
     clipUniforms();
     gl.bindVertexArray(bhVao); gl.drawArrays(gl.LINES, 0, bhCount);
+    if (bhSelVao) {                                    // the selected borehole: its trace in a strong colour, a little wider
+      gl.uniform3f(U.uColor, 1.0, 0.45, 0.05);
+      gl.bindVertexArray(bhSelVao.v); gl.drawArrays(gl.LINES, 0, bhSelCount);
+    }
     if (st.bhMode === 2) gl.enable(gl.DEPTH_TEST);
   }
+}
+// gradient of the background: one triangle over the whole canvas, drawn before the scene (no buffers needed)
+let bgProg = null, bgTop = null, bgBot = null;
+try {
+  const bp = gl.createProgram();
+  gl.attachShader(bp, compile(gl.VERTEX_SHADER, '#version 300 es\nout float vT;\nvoid main() {\n' +
+    '  vec2 q = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); vT = q.y; gl_Position = vec4(q * 2.0 - 1.0, 0.0, 1.0);\n}'));
+  gl.attachShader(bp, compile(gl.FRAGMENT_SHADER, '#version 300 es\nprecision mediump float;\nuniform vec3 uTop; uniform vec3 uBot;\n' +
+    'in float vT; out vec4 o;\nvoid main() { o = vec4(mix(uBot, uTop, vT), 1.0); }'));
+  gl.linkProgram(bp);
+  if (gl.getProgramParameter(bp, gl.LINK_STATUS)) {
+    bgProg = bp; bgTop = gl.getUniformLocation(bp, 'uTop'); bgBot = gl.getUniformLocation(bp, 'uBot');
+  }
+} catch (err) { bgProg = null; }                          // no gradient then: the plain colour is used
+function drawBackground() {
+  if (!bgProg) return;
+  const top = bgColor(), bot = bgBottom(top);
+  gl.disable(gl.DEPTH_TEST); gl.depthMask(false);
+  gl.useProgram(bgProg); gl.uniform3fv(bgTop, top); gl.uniform3fv(bgBot, bot);
+  gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.depthMask(true); gl.enable(gl.DEPTH_TEST);
 }
 function render() {
   updateMatrices();
@@ -661,6 +825,7 @@ function render() {
   gl.clearColor(b[0], b[1], b[2], 1); gl.clearDepth(1);
   gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  drawBackground();
   setCommon();
   drawMeshes(0);
   drawLines();
@@ -670,7 +835,7 @@ function render() {
 
 // ------------------------------------------------------------------ overlay (labels, gizmo)
 const labelsDiv = $('labels');
-const bhLabels = traces.map(t => { const d = document.createElement('div'); d.className = 'lab'; d.textContent = t.name; labelsDiv.appendChild(d); return d; });
+const bhLabels = traces.map(t => { const d = document.createElement('div'); d.className = 'lab bh'; d.textContent = t.name; labelsDiv.appendChild(d); return d; });
 const ztick = []; for (let i = 0; i < 24; i++) { const d = document.createElement('div'); d.className = 'lab zt'; labelsDiv.appendChild(d); ztick.push(d); }
 function project(p) {
   const x = p[0], y = p[1], z = p[2] * st.zs;
@@ -681,18 +846,28 @@ function project(p) {
   if (cw <= 1e-6) return null;
   return [(cx / cw * 0.5 + 0.5) * W, (1 - (cy / cw * 0.5 + 0.5)) * H, cz / cw];
 }
+function bhText(i) { const t = traces[i]; return st.bhDepth && t.depth ? t.name + ' \u00b7 ' + t.depth + ' m' : t.name; }
 function overlay() {
-  const showNames = st.bhNames && st.bhMode > 0;
+  const showNames = st.bhNames && st.bhMode > 0 && st.bhSize !== 'off';
+  // many boreholes: far away the names are only clutter, and names that would overlap on the screen are skipped
+  const crowd = traces.length > 40, farOff = traces.length > 60 && cam.dist > radius() * 6, taken = new Set();
   traces.forEach((t, i) => {
-    const el = bhLabels[i];
-    if (!showNames) { el.style.display = 'none'; return; }
+    const el = bhLabels[i], isSel = i === st.bhSel;
+    const hide = () => { if (el._h !== true) { el.style.display = 'none'; el._h = true; } };
+    if (!showNames || (farOff && !isSel)) { hide(); return; }
     if (st.clipAxis >= 0) {
       const c = t.pts[st.clipAxis], lim = bmin[st.clipAxis] + (bmax[st.clipAxis] - bmin[st.clipAxis]) * st.clipFrac;
-      if ((c - lim) * (st.clipFlip ? -1 : 1) > 0) { el.style.display = 'none'; return; }
+      if ((c - lim) * (st.clipFlip ? -1 : 1) > 0) { hide(); return; }
     }
     const p = project([t.pts[0], t.pts[1], t.pts[2]]);
-    if (!p || p[0] < -40 || p[0] > W + 40 || p[1] < -20 || p[1] > H + 20) { el.style.display = 'none'; return; }
-    el.style.display = 'block'; el.style.left = p[0] + 'px'; el.style.top = (p[1] - 3) + 'px';
+    if (!p || p[0] < -40 || p[0] > W + 40 || p[1] < -20 || p[1] > H + 20) { hide(); return; }
+    if (crowd && !isSel) {
+      const key = Math.floor(p[0] / 70) + ',' + Math.floor(p[1] / 16);
+      if (taken.has(key)) { hide(); return; }
+      taken.add(key);
+    }
+    if (el._h !== false) { el.style.display = 'block'; el._h = false; }
+    if (el._x !== p[0] || el._y !== p[1]) { el.style.left = p[0] + 'px'; el.style.top = (p[1] - 3) + 'px'; el._x = p[0]; el._y = p[1]; }
   });
   // elevation scale on the bottom-grid corner that is leftmost on the screen
   if (st.grid) {
@@ -714,11 +889,13 @@ function overlay() {
   placeFaultLabels();
   gizmo();
 }
+let gizmoHits = [];
 function gizmo() {
   const g = $('gizmo'), c = g.getContext('2d'), w = g.width, cx = w / 2, cy = w / 2, L = w * 0.34;
   c.clearRect(0, 0, w, w);
   const fg = getComputedStyle(document.body).color;
   const axes = [{v: [0, 1, 0], t: 'N', col: '#d33'}, {v: [1, 0, 0], t: 'E', col: '#2a8'}, {v: [0, 0, 1], t: 'Z', col: '#37c'}];
+  gizmoHits = [];
   const pr = axes.map(a => ({t: a.t, col: a.col, x: V[0] * a.v[0] + V[4] * a.v[1] + V[8] * a.v[2], y: V[1] * a.v[0] + V[5] * a.v[1] + V[9] * a.v[2], z: V[2] * a.v[0] + V[6] * a.v[1] + V[10] * a.v[2]}));
   pr.sort((a, b) => a.z - b.z);
   c.lineWidth = 3; c.font = 'bold 22px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
@@ -726,6 +903,7 @@ function gizmo() {
     const x = cx + a.x * L, y = cy - a.y * L;
     c.strokeStyle = a.col; c.beginPath(); c.moveTo(cx, cy); c.lineTo(x, y); c.stroke();
     c.fillStyle = a.col; c.fillText(a.t, cx + a.x * (L + 16), cy - a.y * (L + 16));
+    gizmoHits.push({t: a.t, x: cx + a.x * (L + 16), y: cy - a.y * (L + 16)});
   }
   c.fillStyle = fg; c.beginPath(); c.arc(cx, cy, 3, 0, 7); c.fill();
 }
@@ -780,6 +958,7 @@ canvas.addEventListener('pointerdown', e => {
 });
 canvas.addEventListener('pointerup', e => {
   const d = drag; drag = null; try { canvas.releasePointerCapture(e.pointerId); } catch (_) { /* already released */ }
+  if (d && d.moved >= 4) commitView();
   if (d && !d.pan && d.moved < 4) {                // a click (no drag) selects the layer under the cursor
     const r = canvas.getBoundingClientRect(), k = dpr();
     const hit = pick((e.clientX - r.left) * k, (e.clientY - r.top) * k);
@@ -790,38 +969,91 @@ canvas.addEventListener('pointermove', e => {
   if (drag) {
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY; drag.moved += Math.abs(dx) + Math.abs(dy);
     if (drag.pan) {
-      const f = 2 * cam.dist * Math.tan(cam.fov / 2) / H;
+      const f = 2 * cam.dist * Math.tan(cam.fov / 2) / H * st.sens;
       if (!V) updateMatrices();
       const r = [V[0], V[4], V[8]], u = [V[1], V[5], V[9]];     // camera axes from the view matrix (never degenerate)
       for (let a = 0; a < 3; a++) cam.target[a] += -r[a] * dx * f + u[a] * dy * f;
     } else {
-      cam.az -= dx * 0.006;
-      cam.el = Math.max(-1.55, Math.min(1.55, cam.el + dy * 0.006));
+      cam.az -= dx * 0.006 * st.sens;
+      cam.el = clampEl(cam.el + dy * 0.006 * st.sens * (st.invY ? -1 : 1));
     }
     dirty(); return;
   }
   hoverPending = [e.clientX, e.clientY];
 });
 canvas.addEventListener('pointerleave', () => { hoverPending = null; statusEl.textContent = ''; });
+let wheelTimer = null;
 canvas.addEventListener('wheel', e => {
-  e.preventDefault();
-  const k = Math.exp((e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY) * 0.0012);
-  cam.dist = Math.max(radius() * 0.02, Math.min(radius() * 60, cam.dist * k)); dirty();
+  e.preventDefault(); anim = null;
+  const k = Math.exp((e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY) * 0.0012 * st.sens);
+  const nd = Math.max(radius() * 0.02, Math.min(radius() * 60, cam.dist * k));
+  if (st.zcur) {                    // the point of the target plane under the cursor stays under it
+    if (!V) updateMatrices();
+    const r = canvas.getBoundingClientRect();
+    const nx = ((e.clientX - r.left) / r.width) * 2 - 1, ny = 1 - ((e.clientY - r.top) / r.height) * 2;
+    const hh = cam.dist * Math.tan(cam.fov / 2), hw = hh * (W / H), f = 1 - nd / cam.dist;
+    for (let a = 0; a < 3; a++) cam.target[a] += (V[[0, 4, 8][a]] * nx * hw + V[[1, 5, 9][a]] * ny * hh) * f;
+  }
+  cam.dist = nd; dirty();
+  clearTimeout(wheelTimer); wheelTimer = setTimeout(commitView, 400);
 }, {passive: false});
 canvas.addEventListener('dblclick', e => {
   const r = canvas.getBoundingClientRect(), k = dpr();
   const hit = pick((e.clientX - r.left) * k, (e.clientY - r.top) * k);
-  if (hit) { cam.target = [hit.p[0], hit.p[1], hit.p[2] * st.zs]; dirty(); }
+  if (hit) { cam.target = [hit.p[0], hit.p[1], hit.p[2] * st.zs]; dirty(); commitView(); }
 });
-canvas.addEventListener('keydown', e => {
-  const k = e.key.toLowerCase();
-  if (k === 'f') fit(); else if (k === 't') setView(0, 1.5);
+document.addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const tg = e.target, tag = tg && tg.tagName, ty = tg && tg.type;
+  if (tag === 'TEXTAREA' || tag === 'SELECT' || (tg && tg.isContentEditable)
+      || (tag === 'INPUT' && ty !== 'checkbox' && ty !== 'range' && ty !== 'button')) return;     // typing
+  const k = e.key, arrow = k.indexOf('Arrow') === 0;
+  if (arrow && tag === 'INPUT') return;                          // arrows move a slider that has the focus
+  const st_ = 0.08 * st.sens;
+  let used = true;
+  anim = null;
+  if (k === 'f' || k === 'F' || k === 'r' || k === 'R') fit();
+  else if (k === 't' || k === 'T' || k === '2') setView(0, 1.5);
+  else if (k === 'b' || k === 'B') setView(0, -1.5);
+  else if (k >= '1' && k <= '6' && k !== '2') { const v = VIEWS[['iso', 'top', 'S', 'E', 'N', 'W'][+k - 1]]; setView(v[0], v[1]); }
+  else if (k === '[' || k === 'Backspace') backView();
+  else if (k === 'Escape') { setSel([]); selectBh(-1); if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); }
+  else if (k === '+' || k === '=' || k === '-' || k === '_') {
+    cam.dist = Math.max(radius() * 0.02, Math.min(radius() * 60, cam.dist * ((k === '+' || k === '=') ? 0.85 : 1.18))); dirty();
+  } else if (arrow && e.shiftKey) {
+    if (!V) updateMatrices();
+    const f = cam.dist * 0.04 * st.sens, r = [V[0], V[4], V[8]], u = [V[1], V[5], V[9]];
+    const dx = k === 'ArrowLeft' ? 1 : k === 'ArrowRight' ? -1 : 0, dy = k === 'ArrowUp' ? -1 : k === 'ArrowDown' ? 1 : 0;
+    for (let a = 0; a < 3; a++) cam.target[a] += -r[a] * dx * f - u[a] * dy * f;
+    dirty();
+  } else if (arrow) {
+    if (k === 'ArrowLeft') cam.az -= st_; else if (k === 'ArrowRight') cam.az += st_;
+    else cam.el = clampEl(cam.el + (k === 'ArrowUp' ? st_ : -st_) * (st.invY ? -1 : 1));
+    dirty();
+  } else used = false;
+  if (used) { e.preventDefault(); clearTimeout(wheelTimer); wheelTimer = setTimeout(commitView, 400); }
 });
+// the letters of the axes picture: look along that axis (Shift: from the opposite side)
+$('gizmo').addEventListener('pointerdown', e => {
+  e.stopPropagation();
+  const r = $('gizmo').getBoundingClientRect(), k = $('gizmo').width / r.width;
+  const x = (e.clientX - r.left) * k, y = (e.clientY - r.top) * k;
+  let best = null, bd = 30;
+  for (const h of gizmoHits) { const d = Math.hypot(h.x - x, h.y - y); if (d < bd) { bd = d; best = h; } }
+  if (!best) return;
+  const key = {N: e.shiftKey ? 'S' : 'N', E: e.shiftKey ? 'W' : 'E', Z: e.shiftKey ? 'B' : 'top'}[best.t];
+  anim = null; setView(VIEWS[key][0], VIEWS[key][1]); commitView();
+});
+let lastPick = {ver: -1, x: -1, y: -1};
 setInterval(() => {
-  if (!hoverPending || drag) return;
+  if (!hoverPending || drag || anim) return;
   const r = canvas.getBoundingClientRect(), k = dpr();
-  const hit = pick((hoverPending[0] - r.left) * k, (hoverPending[1] - r.top) * k);
-  hoverPending = null; statusEl.textContent = describe(hit);
+  const hx = hoverPending[0], hy = hoverPending[1];
+  hoverPending = null;
+  // nothing moved (neither the cursor nor the scene): the answer would be the same, no need to draw the picking buffer
+  if (lastPick.ver === ver && lastPick.x === hx && lastPick.y === hy) return;
+  lastPick = {ver, x: hx, y: hy};
+  statusEl.textContent = describe(pick((hx - r.left) * k, (hy - r.top) * k));
 }, 90);
 
 // ------------------------------------------------------------------ panel
@@ -834,7 +1066,7 @@ $('ptoggle').onclick = () => { body.classList.toggle('noside'); $('ptoggle').tex
   split.addEventListener('pointerup', () => { sx = null; });
 })();
 // camera azimuth: eye = target + d*(sin az, -cos az): S -> az 0, E -> +90 deg, N -> 180, W -> -90
-const VIEWS = {iso: [-0.6, 0.5], top: [0, 1.5], S: [0, 0.12], E: [1.5708, 0.12], N: [3.1416, 0.12], W: [-1.5708, 0.12]};
+const VIEWS = {iso: [-0.6, 0.5], top: [0, 1.5], B: [0, -1.5], S: [0, 0.12], E: [1.5708, 0.12], N: [3.1416, 0.12], W: [-1.5708, 0.12]};
 document.querySelectorAll('[data-v]').forEach(b => b.onclick = () => {
   const v = b.dataset.v;
   if (v === 'fit') fit(); else setView(VIEWS[v][0], VIEWS[v][1]);
@@ -850,7 +1082,21 @@ zsEl.oninput = () => {
   dirty();
 };
 $('proj').onchange = e => { cam.ortho = e.target.value === 'o'; dirty(); };
-$('bgsel').onchange = e => { st.bg = e.target.value; document.body.className = st.bg + (body.classList.contains('noside') ? ' noside' : ''); dirty(); };
+function applyBg() {
+  st.dark = relLum(bgColor()) < 0.18;                        // a dark colour: light labels, grid and panel
+  body.classList.toggle('dark', st.dark);
+  $('stage').style.setProperty('--bg', st.bgHex);
+  dirty();
+}
+$('bgsel').onchange = e => {
+  st.bg = e.target.value;
+  if (st.bg === 'custom') st.bgHex = $('bgcol').value;
+  else { st.bgHex = BG_PRESETS[st.bg]; $('bgcol').value = st.bgHex; }
+  applyBg();
+};
+$('bgcol').oninput = e => { st.bgHex = e.target.value; st.bg = 'custom'; $('bgsel').value = 'custom'; applyBg(); };
+$('legchk').onchange = e => { st.legend = e.target.checked; legSig = null; dirty(); };
+applyBg();
 $('edges').checked = st.edges; if (!S.edges) { $('edges').disabled = true; $('edges').parentNode.title = 'Edges were not exported (they were switched off when the model was built, or the model is very large).'; }
 $('edges').onchange = e => { st.edges = e.target.checked; dirty(); };
 $('grid').onchange = e => { st.grid = e.target.checked; dirty(); };
@@ -904,8 +1150,8 @@ order.forEach(l => {
   else row.append(ey, col, nm, pc);
   row.onclick = e => {
     if (e.shiftKey && lastClicked !== null) {
-      const a = order.indexOf(lastClicked), b = order.indexOf(l), lo = Math.min(a, b), hi = Math.max(a, b);
-      setSel(order.slice(lo, hi + 1));
+      const vo = shown(), a = vo.indexOf(lastClicked), b = vo.indexOf(l), lo = Math.min(a, b), hi = Math.max(a, b);
+      setSel(a < 0 || b < 0 ? [l] : vo.slice(lo, hi + 1));
     } else selectLayer(l, e.ctrlKey || e.metaKey);
     lastClicked = l;
   };
@@ -917,13 +1163,16 @@ function syncRows() {
     const r = rows[l]; r.row.classList.toggle('sel', st.sel.indexOf(l) >= 0);
     r.row.classList.toggle('off', !st.vis[l]); eyes[l].checked = !!st.vis[l];
     r.pc.textContent = Math.round(st.op[l] * 100) + '%';
+    r.pc.classList.toggle('dim', opOf(l) < 0.999);            // an opacity under 100 % (also the dimmed unselected ones)
+    r.pc.title = opOf(l) < 0.999 && opOf(l) !== st.op[l] ? 'Drawn at ' + Math.round(opOf(l) * 100) + ' % (Dim unselected layers)' : '';
   });
+  if ($('lsort').value === 'sel') relayout();
   const t = st.sel.length ? st.sel : null;
   $('opinfo').textContent = t ? ('Selected: ' + (t.length > 3 ? t.length + ' layers' : t.join(', '))) : 'Nothing selected - the slider changes all layers';
   const ref = t ? st.op[t[0]] : (order.length ? st.op[order[0]] : 1);
   $('op').value = Math.round(ref * 100); $('opv').textContent = Math.round(ref * 100) + '%';
 }
-function setSel(list) { st.sel = list.slice(); if (!st.sel.length) lastClicked = null; syncRows(); }
+function setSel(list) { st.sel = list.slice(); if (!st.sel.length) lastClicked = null; syncRows(); dirty(); }
 function selectLayer(l, add) {
   if (add) { const i = st.sel.indexOf(l); if (i >= 0) st.sel.splice(i, 1); else st.sel.push(l); setSel(st.sel); }
   else setSel([l]);
@@ -932,7 +1181,26 @@ function selectLayer(l, add) {
 }
 function target() { return st.sel.length ? st.sel : order; }
 function showOnly(list) { order.forEach(l => st.vis[l] = list.indexOf(l) >= 0); syncRows(); dirty(); }
-$('selall').onclick = () => setSel(order);
+// the list: filter by text and an order (data order = the order in which the lithologies come in the model)
+const dataOrder = lithos.slice(), triCount = {};
+meshes.forEach(m => { triCount[m.litho] = (triCount[m.litho] || 0) + m.nT / 3; });
+function shown() {                                           // the rows now in the list, in the order shown
+  const q = $('lfilt').value.trim().toLowerCase(), mode = $('lsort').value;
+  let list = (mode === 'data' ? dataOrder : order).filter(l => !q || l.toLowerCase().indexOf(q) >= 0);
+  if (mode === 'size') list = list.slice().sort((a, b) => (triCount[b] || 0) - (triCount[a] || 0) || a.localeCompare(b));
+  if (mode === 'sel') list = list.slice().sort((a, b) => (st.sel.indexOf(b) >= 0) - (st.sel.indexOf(a) >= 0) || a.localeCompare(b));
+  return list;
+}
+function relayout() {
+  const list = shown(), keep = new Set(list);
+  order.forEach(l => { rows[l].row.style.display = keep.has(l) ? '' : 'none'; });
+  list.forEach(l => layersDiv.appendChild(rows[l].row));
+}
+$('lfilt').oninput = relayout; $('lsort').onchange = relayout;
+$('selall').onclick = () => setSel(shown());
+$('selinv').onclick = () => setSel(shown().filter(l => st.sel.indexOf(l) < 0));
+$('ghost').onchange = e => { st.ghost = e.target.checked; syncRows(); dirty(); };
+$('hilite').onchange = e => { st.focus = e.target.checked; dirty(); };
 $('selnone').onclick = () => setSel([]);
 $('hidesel').onclick = () => { st.sel.forEach(l => st.vis[l] = false); syncRows(); dirty(); };
 $('showsel').onclick = () => { st.sel.forEach(l => st.vis[l] = true); syncRows(); dirty(); };
@@ -944,13 +1212,34 @@ $('op').oninput = e => {
   order.forEach(l => rows[l].pc.textContent = Math.round(st.op[l] * 100) + '%'); dirty();
 };
 $('opreset').onclick = () => { target().forEach(l => st.op[l] = 1); syncRows(); dirty(); };
-$('opall').onclick = () => { order.forEach(l => st.op[l] = 1); syncRows(); dirty(); };
+$('opall').onclick = () => { order.forEach(l => st.op[l] = 1); st.ghost = false; $('ghost').checked = false; syncRows(); dirty(); };
 syncRows();
 window.__ui = {selectLayer, setSel, showOnly};
 
 $('shot').onclick = () => {
   render();
-  canvas.toBlob(b => {
+  // the picture = the canvas + the legend (the legend is an HTML overlay, so it is drawn here as well)
+  const out = document.createElement('canvas'); out.width = canvas.width; out.height = canvas.height;
+  const x = out.getContext('2d'); x.drawImage(canvas, 0, 0);
+  const items = st.legend ? legendItems() : [];
+  if (items.length) {
+    const k = canvas.width / Math.max(1, canvas.clientWidth), fs = 12 * k, pad = 8 * k, rowH = 18 * k;
+    x.font = fs + 'px "Segoe UI", system-ui, sans-serif'; x.textBaseline = 'middle';
+    const wmax = Math.min(230 * k, Math.max(...items.map(i => x.measureText(i[0]).width)) + 2 * pad + 22 * k);
+    const hbox = pad * 2 + rowH * (items.length + 1), x0 = 8 * k, y0 = 112 * k;
+    const cs = getComputedStyle(body);
+    x.fillStyle = st.dark ? 'rgba(38,41,48,.92)' : 'rgba(244,244,247,.92)'; x.fillRect(x0, y0, wmax, Math.min(hbox, canvas.height - y0 - 8 * k));
+    x.fillStyle = cs.color; x.font = 'bold ' + fs + 'px "Segoe UI", system-ui, sans-serif'; x.fillText('Legend', x0 + pad, y0 + pad + rowH / 2);
+    x.font = fs + 'px "Segoe UI", system-ui, sans-serif';
+    items.forEach((it, n) => {
+      const y = y0 + pad + rowH * (n + 1) + rowH / 2;
+      if (y > canvas.height - 12 * k) return;
+      x.fillStyle = it[1]; x.fillRect(x0 + pad, y - 7 * k, 14 * k, 14 * k);
+      x.strokeStyle = '#888'; x.strokeRect(x0 + pad, y - 7 * k, 14 * k, 14 * k);
+      x.fillStyle = cs.color; x.fillText(it[0], x0 + pad + 20 * k, y, wmax - pad * 2 - 20 * k);
+    });
+  }
+  out.toBlob(b => {
     if (!b) { alert('The image could not be created (the canvas is too large for this GPU).'); return; }
     const a = document.createElement('a'); a.href = URL.createObjectURL(b);
     a.download = ((S.title || 'model3d').replace(/[^\w\-]+/g, '_')) + '.png';
@@ -1247,6 +1536,204 @@ faultsStart.slice(0, 200).forEach(r => faults.push(normFault(r)));
 fSel = faults.length ? faults[0].id : null;
 rebuildFaultGl(); refreshList(); toForm();
 
+// ------------------------------------------------------------------ look controls (shading, patterns, edges)
+function pct(id, vid, v) { $(id).value = Math.round(v * 100); $(vid).textContent = Math.round(v * 100) + '%'; }
+$('shade').value = st.smooth ? '1' : '0'; $('shade').onchange = e => { st.smooth = e.target.value === '1'; dirty(); };
+pct('spec', 'specv', st.spec); $('spec').oninput = e => { st.spec = parseInt(e.target.value) / 100; pct('spec', 'specv', st.spec); dirty(); };
+pct('dsh', 'dshv', st.depth); $('dsh').oninput = e => { st.depth = parseInt(e.target.value) / 100; pct('dsh', 'dshv', st.depth); dirty(); };
+pct('texp', 'texpv', st.patStr); $('texp').oninput = e => { st.patStr = parseInt(e.target.value) / 100; pct('texp', 'texpv', st.patStr); dirty(); };
+$('texf').value = st.soft ? '1' : '0'; $('texf').onchange = e => { st.soft = e.target.value === '1'; dirty(); };
+if (!(S.tex || []).length) { $('texprow').style.display = 'none'; $('texfrow').style.display = 'none'; }
+if (!meshes.some(m => m.nU)) { st.edgeKind = 'all'; $('edgek').options[0].disabled = true; }
+if (!meshes.some(m => m.nE)) { st.edgeKind = 'unit'; $('edgek').options[1].disabled = true; }
+$('edgek').value = st.edgeKind; $('edgek').onchange = e => { st.edgeKind = e.target.value; dirty(); };
+if (S.edges_note) { $('edgenote').style.display = ''; $('edgenote').textContent = S.edges_note; }
+if (!S.edges) $('edgek').disabled = true;
+{ const th = DEF.bg_theme; if (th === 'dark' || th === 'white') { $('bgsel').value = th; $('bgsel').onchange({target: $('bgsel')}); } }
+$('proj').value = cam.ortho ? 'o' : 'p';
+
+// ------------------------------------------------------------------ navigation settings
+$('sens').value = Math.round(st.sens * 100); $('sensv').textContent = Math.round(st.sens * 100) + '%';
+$('sens').oninput = e => { st.sens = parseInt(e.target.value) / 100; $('sensv').textContent = e.target.value + '%'; };
+$('invy').checked = st.invY; $('invy').onchange = e => { st.invY = e.target.checked; };
+$('zcur').onchange = e => { st.zcur = e.target.checked; };
+$('nobelow').onchange = e => { st.noBelow = e.target.checked; if (st.noBelow && cam.el < 0) { cam.el = 0; dirty(); } };
+
+// ------------------------------------------------------------------ boreholes: list, highlight, focus
+const bhList = $('bhlist'), bhRows = [];
+let bhSelVao = null, bhSelCount = 0;
+traces.forEach((t, i) => {
+  const row = document.createElement('div'); row.className = 'fi';
+  const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = t.name; nm.title = t.name;
+  const ds = document.createElement('span'); ds.className = 'ds'; ds.textContent = t.depth ? t.depth + ' m' : '';
+  row.append(nm, ds);
+  row.onclick = () => selectBh(i === st.bhSel ? -1 : i);
+  row.ondblclick = () => { selectBh(i); focusBh(i); };
+  bhList.appendChild(row); bhRows.push(row);
+});
+function bhFilter() {
+  const q = $('bhf').value.trim().toLowerCase();
+  traces.forEach((t, i) => { bhRows[i].style.display = !q || t.name.toLowerCase().indexOf(q) >= 0 ? '' : 'none'; });
+}
+$('bhf').oninput = bhFilter;
+function selectBh(i) {
+  st.bhSel = i;
+  bhRows.forEach((r, k) => r.classList.toggle('sel', k === i));
+  bhLabels.forEach((el, k) => el.classList.toggle('sel', k === i));
+  if (bhSelVao) { gl.deleteVertexArray(bhSelVao.v); gl.deleteBuffer(bhSelVao.b); bhSelVao = null; }
+  if (i >= 0 && traces[i]) {
+    const a = [], p = traces[i].pts;
+    for (let k = 0; k + 5 < p.length; k += 3) a.push(p[k], p[k + 1], p[k + 2], p[k + 3], p[k + 4], p[k + 5]);
+    bhSelVao = mkVao(a); bhSelCount = a.length / 3;
+    const r = bhRows[i]; if (r) r.scrollIntoView({block: 'nearest'});
+  }
+  dirty();
+}
+function focusBh(i) {
+  const t = traces[i]; if (!t) return;
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let k = 0; k < t.pts.length; k += 3) for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], t.pts[k + a]); hi[a] = Math.max(hi[a], t.pts[k + a]); }
+  const c = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2];
+  const ext = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], (hi[2] - lo[2]) * st.zs);
+  const s0 = camState(); s0.target = c;
+  s0.dist = Math.max(ext * 1.6, radius() * 0.25) / Math.sin(cam.fov / 2) * 0.55;
+  moveTo(s0, true); setTimeout(commitView, 400);
+}
+$('bhfocus').onclick = () => { if (st.bhSel >= 0) focusBh(st.bhSel); };
+$('bhclear').onclick = () => selectBh(-1);
+$('bhsz').value = st.bhSize; labelsDiv.className = st.bhSize === 'small' ? 'sz-s' : st.bhSize === 'large' ? 'sz-l' : '';
+$('bhsz').onchange = e => { st.bhSize = e.target.value; labelsDiv.className = st.bhSize === 'small' ? 'sz-s' : st.bhSize === 'large' ? 'sz-l' : ''; dirty(); };
+$('bhd').onchange = e => { st.bhDepth = e.target.checked; bhLabels.forEach((el, i) => { el.textContent = bhText(i); el._x = null; }); dirty(); };
+if (!traces.length) { ['bhsz', 'bhd', 'bhf', 'bhfocus', 'bhclear'].forEach(id => { $(id).disabled = true; }); }
+
+// ------------------------------------------------------------------ camera views, history, smooth transitions
+const VIEW_KEEP = '__borehole_views__:';
+function camState() {
+  return {az: cam.az, el: cam.el, dist: cam.dist, target: [cam.target[0], cam.target[1], cam.target[2] / st.zs], fov: cam.fov, ortho: cam.ortho,
+    zs: st.zs, clip: {axis: st.clipAxis, frac: st.clipFrac, flip: st.clipFlip}};
+}
+const fin = v => typeof v === 'number' && isFinite(v);
+function cleanState(r) {                           // a view from the storage / a file: every number is checked
+  if (!r || typeof r !== 'object' || !Array.isArray(r.target) || r.target.length !== 3 || !r.target.every(fin)) return null;
+  if (![r.az, r.el, r.dist, r.zs].every(fin) || r.dist <= 0) return null;
+  const c = r.clip && typeof r.clip === 'object' ? r.clip : {axis: r.clipAxis, frac: r.clipFrac, flip: r.clipFlip};
+  const ax = fin(c.axis) ? Math.round(c.axis) : -1;
+  return {az: r.az, el: Math.max(-1.55, Math.min(1.55, r.el)), dist: Math.min(r.dist, 1e12), target: r.target.map(v => Math.max(-1e12, Math.min(1e12, v))),
+    fov: cam.fov, ortho: r.ortho === true, zs: Math.max(0.5, Math.min(30, r.zs)),
+    clip: {axis: ax >= 0 && ax <= 2 ? ax : -1, frac: fin(c.frac) ? Math.max(0, Math.min(1, c.frac)) : 0.5, flip: c.flip === true}};
+}
+let anim = null;
+function syncCamUi() {
+  $('zs').value = st.zs; $('zsv').textContent = st.zs + '×'; $('proj').value = cam.ortho ? 'o' : 'p';
+  $('cax').value = String(st.clipAxis); $('cpos').value = Math.round(st.clipFrac * 1000); $('cflip').checked = st.clipFlip; clipLabel();
+}
+function moveTo(s0, animate) {                      // s0 = a camState(); the section plane and the projection switch at once
+  st.clipAxis = s0.clip.axis; st.clipFrac = s0.clip.frac; st.clipFlip = s0.clip.flip; cam.ortho = s0.ortho;
+  const from = camState();
+  if (animate && $('vanim').checked) {
+    let da = s0.az - from.az; da = ((da + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
+    anim = {t0: performance.now(), dur: 260, from, to: s0, da};
+  } else {
+    anim = null; st.zs = s0.zs; cam.az = s0.az; cam.el = s0.el; cam.dist = s0.dist; cam.target = [s0.target[0], s0.target[1], s0.target[2] * s0.zs];
+  }
+  syncCamUi(); dirty();
+}
+function stepAnim(now) {
+  const a = anim; if (!a) return;
+  let t = Math.min(1, (now - a.t0) / a.dur); const e = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+  const L = (x, y) => x + (y - x) * e;
+  st.zs = L(a.from.zs, a.to.zs); cam.az = a.from.az + a.da * e; cam.el = L(a.from.el, a.to.el); cam.dist = L(a.from.dist, a.to.dist);
+  cam.target = [L(a.from.target[0], a.to.target[0]), L(a.from.target[1], a.to.target[1]), L(a.from.target[2], a.to.target[2]) * st.zs];
+  if (t >= 1) { anim = null; st.zs = a.to.zs; syncCamUi(); }
+  dirty();
+}
+// history of the views: the state before the last change is kept (the last 15)
+const hist = []; let lastCommit = null;
+function sameState(a, b) {
+  const q = Math.max(1e-6, radius() * 1e-4);
+  return Math.abs(a.az - b.az) < 1e-3 && Math.abs(a.el - b.el) < 1e-3 && Math.abs(a.dist - b.dist) < q * 10 && a.ortho === b.ortho && a.zs === b.zs &&
+    Math.hypot(a.target[0] - b.target[0], a.target[1] - b.target[1], a.target[2] - b.target[2]) < q * 10;
+}
+function commitView() {
+  const cur = camState();
+  if (lastCommit && !sameState(lastCommit, cur)) { hist.push(lastCommit); if (hist.length > 15) hist.shift(); }
+  if (!lastCommit || !sameState(lastCommit, cur)) lastCommit = cur;
+  $('vback').disabled = !hist.length;
+}
+function backView() {
+  commitView();                                      // what is on the screen now is not lost
+  const s0 = hist.pop(); if (!s0) return;
+  lastCommit = s0; $('vback').disabled = !hist.length; moveTo(s0, true);
+}
+$('vback').onclick = backView;
+let views = [], vSel = null, vSeq = 0;
+function sceneKey() {
+  const r = v => Math.round(v * 10) / 10, t = [S.title, ORG[0], ORG[1], bmin.map(r), bmax.map(r), meshes.length].join('|');
+  let h = 5381; for (let i = 0; i < t.length; i++) h = ((h << 5) + h + t.charCodeAt(i)) | 0;
+  return (h >>> 0).toString(36);
+}
+const VKEY = 'bhs_views_' + sceneKey();
+function saveViews() { try { localStorage.setItem(VKEY, JSON.stringify(views)); } catch (e) { /* storage blocked: the views live in the page */ } }
+window.__getViews = () => views;
+function viewRec(r, name) {
+  const c = cleanState(r); if (!c) return null;
+  const v = Object.assign(c, {id: ++vSeq, name: String(name || r.name || 'View ' + vSeq).slice(0, 60)}); delete v.fov; return v;
+}
+(function () {
+  let raw = null;
+  try { raw = sessionStorage.getItem(VIEW_KEEP); sessionStorage.removeItem(VIEW_KEEP); } catch (e) { raw = null; }
+  if (!raw) { try { raw = localStorage.getItem(VKEY); } catch (e) { raw = null; } }
+  try { const k = raw ? JSON.parse(raw) : null; if (Array.isArray(k)) k.slice(0, 100).forEach(r => { const v = viewRec(r); if (v) views.push(v); }); } catch (e) { /* damaged: no views */ }
+})();
+function refreshViews() {
+  const box = $('vlist'); box.textContent = '';
+  views.forEach(v => {
+    const row = document.createElement('div'); row.className = 'fi' + (v.id === vSel ? ' sel' : '');
+    const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = v.name; nm.title = v.name;
+    row.appendChild(nm);
+    row.onclick = () => { vSel = v.id; $('vname').value = v.name; commitView(); const s0 = Object.assign({}, v, {fov: cam.fov}); moveTo(s0, true); lastCommit = s0; refreshViews(); };
+    box.appendChild(row);
+  });
+  if (!views.length) { const h = document.createElement('div'); h.className = 'hint'; h.style.padding = '2px 6px'; h.textContent = 'No saved views yet.'; box.appendChild(h); }
+  ['vupd', 'vren', 'vdel'].forEach(id => { $(id).disabled = vSel === null; });
+}
+$('vsave').onclick = () => {
+  if (views.length >= 100) { alert('At most 100 views can be saved.'); return; }
+  const v = viewRec(camState(), $('vname').value.trim() || 'View ' + (vSeq + 1)); if (!v) return;
+  views.push(v); vSel = v.id; $('vname').value = v.name; saveViews(); refreshViews();
+};
+const curView = () => views.find(v => v.id === vSel);
+$('vupd').onclick = () => { const v = curView(); if (!v) return; const n = viewRec(camState(), v.name); n.id = v.id; views[views.indexOf(v)] = n; saveViews(); refreshViews(); };
+$('vren').onclick = () => { const v = curView(), n = $('vname').value.trim(); if (v && n) { v.name = n.slice(0, 60); saveViews(); refreshViews(); } };
+$('vdel').onclick = () => { const v = curView(); if (!v) return; views.splice(views.indexOf(v), 1); vSel = null; saveViews(); refreshViews(); };
+$('vexp').onclick = () => {
+  const blob = new Blob([JSON.stringify({format: 'borehole-geology-views', version: 1, views: views.map(v => { const c = Object.assign({}, v); delete c.id; return c; })}, null, 1)], {type: 'application/json'});
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+  a.download = ((S.title || 'model3d').replace(/[^\w\-]+/g, '_')) + '_views.json';
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+};
+$('vimp').onclick = () => $('vfile').click();
+$('vfile').onchange = e => {
+  const file = e.target.files && e.target.files[0]; e.target.value = ''; if (!file) return;
+  if (file.size > 2e6) { alert('The file is too large for a list of views (more than 2 MB).'); return; }
+  const rd = new FileReader();
+  rd.onerror = () => alert('The file could not be read.');
+  rd.onload = () => {
+    let list = null;
+    try { const d = JSON.parse(String(rd.result)); list = Array.isArray(d) ? d : (d && d.views); } catch (err) { list = null; }
+    if (!Array.isArray(list)) { alert('This is not a file of views (expected the output of “Export views”).'); return; }
+    let n = 0; list.forEach(r => { if (views.length < 100) { const v = viewRec(r); if (v) { views.push(v); n++; } } });
+    if (n < list.length) alert('Imported ' + n + ' of ' + list.length + ' views (invalid ones and those over 100 were skipped).');
+    saveViews(); refreshViews();
+  };
+  rd.readAsText(file);
+};
+refreshViews();
+// every change of the view that a person makes ends here, so that Back view has the steps
+document.querySelectorAll('[data-v]').forEach(b => b.addEventListener('click', () => { anim = null; commitView(); }));
+$('proj').addEventListener('change', () => commitView());
+$('zs').addEventListener('change', () => commitView());
+
 // ------------------------------------------------------------------ main loop
 function resize() {
   const k = dpr(), w = Math.max(1, Math.floor(canvas.clientWidth * k)), h = Math.max(1, Math.floor(canvas.clientHeight * k));
@@ -1255,8 +1742,25 @@ function resize() {
 }
 window.addEventListener('resize', dirty);
 if (window.ResizeObserver) new ResizeObserver(dirty).observe($('stage'));
-function loop() { resize(); if (dirtyFlag) { dirtyFlag = false; render(); } requestAnimationFrame(loop); }
-fit(); clipLabel();
+// the legend on the model: the visible lithologies with their current colours (rebuilt only when it changes)
+let legSig = null;
+function legendItems() { return order.filter(l => st.vis[l]).map(l => [l, colors[l].slice(0, 7)]); }
+function updateLegend() {
+  const items = st.legend ? legendItems() : [], sig = items.map(x => x.join('=')).join('|');
+  if (sig === legSig) return;
+  legSig = sig;
+  const el = $('legend'); el.textContent = '';
+  if (!items.length) return;
+  const t = document.createElement('div'); t.className = 'ttl'; t.textContent = 'Legend'; el.appendChild(t);
+  items.forEach(([l, c]) => {
+    const r = document.createElement('div'); r.className = 'lg';
+    const sw = document.createElement('span'); sw.className = 'sw'; sw.style.background = c;
+    const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = l;
+    r.append(sw, nm); el.appendChild(r);
+  });
+}
+function loop() { resize(); if (anim) stepAnim(performance.now()); if (dirtyFlag) { dirtyFlag = false; updateLegend(); render(); } requestAnimationFrame(loop); }
+fit(); clipLabel(); lastCommit = camState(); $('vback').disabled = true;
 window.__state = {st, cam, meshes, bmin, bmax};
 loop();
 })();

@@ -1,0 +1,18 @@
+Borehole Geology Sections 0.28.0 - obsah balicku
+
+borehole_sections_0_28_0.zip   hotovy plugin (instalace v QGIS: Zasuvne moduly > Instalovat ze ZIP, nebo nahrani do repozitare).
+                                Nerozbalujte ho, nahrava se jako cely soubor.
+CHANGELOG.md                    uplna historie verzi (v metadata.txt je jen poslednich 15) - patri do GitHub repozitare.
+dev_tools/make_soil_dirt_tiles.py   generator textur 901.png a 902.png (pude / hlina); do pluginu nepatri,
+                                    hotove PNG uz jsou v pluginu.
+dev_tools/check_names.py              kontrola nedefinovanych jmen v kodu (spustit pred kazdym vydanim:
+                                    python3 check_names.py cesta/k/borehole_sections).
+dev_tools/lint_lite.py              nahrada Pyflakes/Flake8/Ruff/Bandit, kdyz je nelze nainstalovat (zakladni pravidla):
+                                    python3 lint_lite.py cesta/k/borehole_sections 120
+dev_tools/ruff.toml, .flake8        nastaveni skutecnych nastroju (limit radku 120 znaku, Ruff: E,F,W,B,S).
+tests/                              testy bez QGIS (python3 -m unittest discover -s tests), testy pro skutecne QGIS
+                                    (tests/qgis_integration) a rucni kontrolni seznam pred vydanim.
+dev_tools/run_checks.py             spusti vsechno, co jde bez QGIS (syntaxe, jmena, lint, testy) nad ZIPem pluginu.
+MAPA_KODU.md                        mapa pluginu: soubory, vazby, datove toky, kotvy v viewer3d.html (pro Clauda - cist pred upravami).
+KONTROLY.md                         jak a cim kontrolovat (Ruff, Flake8, Bandit-like), vychozi stav a zname vyjimky (pro Clauda - cist pred kontrolami).
+tests/test_speedups.py              testy zrychleni 0.28.0 (NumPy geometrie, index vrtu, vyhlazene normaly).

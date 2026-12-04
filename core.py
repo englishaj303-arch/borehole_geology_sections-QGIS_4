@@ -20,6 +20,7 @@ from qgis.core import (
     QgsPoint, QgsPointXY, QgsVectorLayer, QgsMessageLog, Qgis,
 )
 
+from . import accel as _accel
 from . import edits as _edits
 from . import patterns as _patterns
 
@@ -40,6 +41,7 @@ class Cancelled(BaseException):
 
 
 _PROGRESS = {"hook": None}
+PROGRESS_EVERY = 25          # long loops over polygons report their progress (and can be cancelled) this often
 
 
 def set_progress_hook(hook):
@@ -2034,8 +2036,11 @@ def _no_overlap(items):
     cannot overlap it, and the union of everything drawn so far (which grows with every polygon)
     is never built - the work stays almost linear for long sections with many boreholes."""
     prior, out = [], []          # prior: (bounding box, geometry) of the polygons kept so far
+    total = len(items)
     try:
-        for item in items:
+        for n_item, item in enumerate(items):
+            if n_item % PROGRESS_EVERY == 0 and total > PROGRESS_EVERY:
+                progress(n_item, total, "2D section - removing the overlaps of the polygons")
             pts, rest = item[0], item[1:]
             raw = QgsGeometry.fromPolygonXY([[QgsPointXY(x, y) for x, y in pts]])
             g, failed = raw, None
@@ -2104,6 +2109,15 @@ def point_in_polygon(pt, poly):
     return ins
 
 
+def points_in_polygon(pts, poly):
+    """[bool] for every point of pts against the polygon (the same result as point_in_polygon one by one;
+    many points at once are tested by the NumPy accelerator when it is available)."""
+    res = _accel.points_in_polygon(pts, poly)
+    if res is None:
+        res = [point_in_polygon(p, poly) for p in pts]
+    return res
+
+
 def age_boundary_lines(items, offset=1.5):
     """items = [(points, litho, age)] (section polygons and borehole columns).
     Returns polylines along the edges where polygons of different age touch."""
@@ -2127,24 +2141,31 @@ def age_boundary_lines(items, offset=1.5):
             continue
         m = len(pts)
         flags = [False] * m
+        mids = []                    # (k, mid x, mid y, unit normal x, unit normal y) of the usable edges
         for k in range(m):
             p, q = pts[k], pts[(k + 1) % m]
             dx, dy = q[0] - p[0], q[1] - p[1]
             ln = math.hypot(dx, dy)
             if ln < 1e-9:
                 continue
-            mx, my = (p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0
-            for j in cands:
-                b = boxes[j]
-                if not (b[0] - offset <= mx <= b[2] + offset and b[1] - offset <= my <= b[3] + offset):
-                    continue
-                # the probe must stay inside a thin layer (never jump over it into the next one)
-                off = min(offset, max(0.02, 0.25 * min(hi, b[3] - b[1])))
-                nx, ny = -dy / ln * off, dx / ln * off
-                if (point_in_polygon((mx + nx, my + ny), items[j][0])
-                        or point_in_polygon((mx - nx, my - ny), items[j][0])):
-                    flags[k] = True
-                    break
+            mids.append((k, (p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0, -dy / ln, dx / ln))
+        for j in cands:
+            b = boxes[j]
+            # the probes of all the edges of this polygon that lie near the candidate, tested at once
+            # (an edge already known to be on a boundary is not tested again)
+            todo = [e for e in mids if not flags[e[0]]
+                    and b[0] - offset <= e[1] <= b[2] + offset and b[1] - offset <= e[2] <= b[3] + offset]
+            if not todo:
+                continue
+            # the probe must stay inside a thin layer (never jump over it into the next one)
+            off = min(offset, max(0.02, 0.25 * min(hi, b[3] - b[1])))
+            plus = [(mx + nx * off, my + ny * off) for _k, mx, my, nx, ny in todo]
+            minus = [(mx - nx * off, my - ny * off) for _k, mx, my, nx, ny in todo]
+            hit_p = points_in_polygon(plus, items[j][0])
+            hit_m = points_in_polygon(minus, items[j][0])
+            for e, a, c in zip(todo, hit_p, hit_m):
+                if a or c:
+                    flags[e[0]] = True
         if not any(flags):
             continue
         if all(flags):
@@ -2168,6 +2189,9 @@ def age_boundary_lines(items, offset=1.5):
 
 def _top_envelope(polys, xl):
     """y of the upper edge of the polygon union at each x (None where nothing is drawn)."""
+    fast = _accel.top_envelope(polys, xl)           # NumPy, the same result; None = use the loop below
+    if fast is not None:
+        return fast
     res = []
     for x in xl:
         ymin = None
@@ -2900,6 +2924,16 @@ def _close_hairlines(g):
 
 MIN_HOLE_AREA = 60.0        # scene units^2: smaller holes inside a merged shape are closed
 
+# "Fast mode for large sections": with more polygons than `polygons` the (expensive) closing of hairline
+# gaps is skipped when the polygons are merged for drawing; the shapes are still joined, only hairline gaps
+# between polygons of one lithology stay.  (The 6. Settings tab of 0.28.1 will switch it.)
+LARGE_SECTION = {"fast": True, "polygons": 400}
+
+
+def set_fast_large_sections(enabled=True, polygons=400):
+    LARGE_SECTION["fast"] = bool(enabled)
+    LARGE_SECTION["polygons"] = max(1, int(polygons))
+
 
 def _merged_shapes(polys, by_age=True):
     """[(rings, litho, age)]: touching polygons of the same lithology (and, with by_age, the
@@ -2911,7 +2945,12 @@ def _merged_shapes(polys, by_age=True):
     for pts, lit, age in polys:
         groups.setdefault((lit, repr(age) if by_age else None), []).append((pts, age))
     out = []
-    for (lit, _a), members in groups.items():
+    fast = LARGE_SECTION["fast"] and len(polys) > LARGE_SECTION["polygons"]
+    if fast:
+        log_debug(f"2D section: {len(polys)} polygons - fast mode, hairline gaps between the merged polygons "
+                  "are not closed")
+    for n_group, ((lit, _a), members) in enumerate(groups.items()):
+        progress(n_group, len(groups), "2D section - joining the polygons of the same lithology")
         age = members[0][1] if by_age else None
         if len(members) > 1:
             try:
@@ -2922,7 +2961,8 @@ def _merged_shapes(polys, by_age=True):
                         g = g.makeValid()
                     geoms.append(g)
                 u = QgsGeometry.unaryUnion(geoms)
-                u = _close_hairlines(u)
+                if not fast:
+                    u = _close_hairlines(u)
                 parts = [] if u.isNull() else [p for p in u.asGeometryCollection()
                                                if p.type() == Qgis.GeometryType.Polygon]
                 if parts:
@@ -2971,19 +3011,28 @@ def apply_edit_geometry(polys, meta, edits, X, Y, ky):
 
 
 # ------------------------------------------------------------------- layers
+POINT_BATCH = 1000
+
+
 def make_borehole_point_layer(boreholes):
     lyr = QgsVectorLayer(
         "PointZ?field=name:string(256)&field=z:double&field=depth:double"
         "&field=azimuth:double&field=dip:double",
         "Boreholes", "memory")
     lyr.setCrs(work_crs())              # the CRS object, not an authid text in the URI
+    ok = True
     feats = []
-    for b in boreholes:
+    for n_bh, b in enumerate(boreholes):
         f = QgsFeature(lyr.fields())
         f.setGeometry(QgsGeometry(QgsPoint(b.x, b.y, b.z)))
         f.setAttributes([b.name, b.z, b.depth, b.azimuth, b.dip])
         feats.append(f)
-    ok, _added = lyr.dataProvider().addFeatures(feats)
+        if len(feats) >= POINT_BATCH:            # thousands of boreholes: added in batches, can be cancelled
+            progress(n_bh, len(boreholes), "Boreholes layer")
+            ok = lyr.dataProvider().addFeatures(feats)[0] and ok
+            feats = []
+    if feats:
+        ok = lyr.dataProvider().addFeatures(feats)[0] and ok
     if not ok:
         log_warning("The layer of the boreholes could not be filled (the provider refused the features)")
     lyr.updateExtents()

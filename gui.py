@@ -21,13 +21,14 @@ try:
 except ImportError:                     # not expected; the groups are then plain boxes
     QgsCollapsibleGroupBox = None
 
+import configparser
 import contextlib
 import os
 import math
 import time
 from dataclasses import replace
 
-from . import core, logs, model3d, patterns, viewer3d, viewer3d_window
+from . import accel, config, core, export3d, logs, model3d, patterns, utils, viewer3d, viewer3d_window
 from . import edits as _edits
 from .section_editor import SectionEditor
 
@@ -40,6 +41,15 @@ def _busy():
         yield
     finally:
         QApplication.restoreOverrideCursor()
+
+
+def _plugin_version():
+    try:
+        parser = configparser.ConfigParser()
+        parser.read(os.path.join(os.path.dirname(os.path.abspath(__file__)), "metadata.txt"), encoding="utf-8")
+        return parser["general"]["version"]
+    except Exception:                                 # only informative: never a reason to fail
+        return ""
 
 
 def _fmt_time(seconds):
@@ -859,6 +869,8 @@ class BoreholeDialog(QDialog):
         self.viewers = []
         self.forms = {}
         self.scene3d, self.scene3d_colors, self.scene3d_bhs = {}, {}, {}   # models of the own 3D viewer
+        self.export_models, self.export_colors = {}, {}      # the models for the export (either viewer)
+        self._pending_litho = {}             # lithology settings of a loaded file waiting for the data
 
         tabs = QTabWidget()
         lay = QVBoxLayout(self)
@@ -868,6 +880,7 @@ class BoreholeDialog(QDialog):
         tabs.addTab(_scrolled(self._tab_logs()), "3. Borehole logs")
         tabs.addTab(_scrolled(self._tab_2d()), "4. 2D section")
         tabs.addTab(_scrolled(self._tab_3d()), "5. 3D model")
+        lay.addLayout(self._settings_row())
 
     # ---- tabs
     def _file_group(self, title, fields, key):
@@ -1216,6 +1229,13 @@ class BoreholeDialog(QDialog):
         cf.addRow(self.chk_edges)
         self.chk_sel = QCheckBox("Use only boreholes selected in the 'Boreholes' map layer")
         cf.addRow(self.chk_sel)
+        self.chk_numpy = QCheckBox("Use NumPy when it is available (faster full model)")
+        self.chk_numpy.setChecked(True)
+        self.chk_numpy.setToolTip("NumPy is part of QGIS. It speeds up the 'Blocks' full model (the larger the "
+                                  "model, the more); the result is the same. Without NumPy, or when this is off, "
+                                  "the plugin calculates in pure Python.")
+        self.chk_numpy.toggled.connect(accel.set_enabled)
+        cf.addRow(self.chk_numpy)
         lay.addWidget(com)
 
         title = QLabel("Models")                 # the two ways of making a 3D model
@@ -1327,6 +1347,7 @@ class BoreholeDialog(QDialog):
         _fold(ga)                          # only A) is open at first (see _accordion)
 
         lay.addWidget(self._lithology_visibility_box())
+        lay.addWidget(self._export_box())
         lay.addWidget(QLabel("QGIS layers: open them with View > New 3D Map View "
                              "(raise the vertical scale in the 3D view settings)."))
         lay.addStretch()
@@ -1492,6 +1513,8 @@ class BoreholeDialog(QDialog):
             if stale is not None:
                 stale()
         self.scene3d.clear()                 # models of the previous data set
+        self.export_models.clear()
+        self.export_colors.clear()
         self.scene3d_colors.clear()
         self.scene3d_bhs.clear()
         self.model_layers.clear()
@@ -1534,6 +1557,7 @@ class BoreholeDialog(QDialog):
             pb.setCurrentIndex(max(pb.findData(patterns.default_pattern(lit)), 0))
             self.tbl.setCellWidget(i, 3, pb)
             self.pat_boxes[lit] = pb
+        self._apply_pending_litho()          # colours / grain sizes / patterns of a loaded settings file
         for i, cb in enumerate(self.cb_logs):
             cb.clear()
             cb.addItem("(none)", None)
@@ -1559,6 +1583,146 @@ class BoreholeDialog(QDialog):
             old.deleteLater()                # the previous set of combos is being replaced
         self._pat_model = model
         return model
+
+    # ---- the settings file (Save settings / Load settings)
+    def _settings_row(self):
+        row = QHBoxLayout()
+        b_save = QPushButton("Save settings...")
+        b_save.setToolTip("Save the files, the chosen columns, all the settings of the tabs and the colours,\n"
+                          "grain sizes and patterns of the lithologies to a file.")
+        b_save.clicked.connect(self.save_settings_to_file)
+        b_load = QPushButton("Load settings...")
+        b_load.setToolTip("Load such a file. The files are read again; press Load data afterwards.\n"
+                          "The lithology table is filled after the data are loaded.")
+        b_load.clicked.connect(self.load_settings_from_file)
+        row.addWidget(b_save)
+        row.addWidget(b_load)
+        row.addStretch(1)
+        return row
+
+    def _settings_widgets(self):
+        """{name: widget} of the simple controls of the dialog (named cb_*, chk_*, sp_*)."""
+        kinds = (QComboBox, QCheckBox, QSpinBox, QDoubleSpinBox)
+        return {n: w for n, w in vars(self).items() if n.startswith(("cb_", "chk_", "sp_")) and isinstance(w, kinds)}
+
+    def _collect_settings(self):
+        widgets = {}
+        for name, w in self._settings_widgets().items():
+            if isinstance(w, QCheckBox):
+                widgets[name] = w.isChecked()
+            elif isinstance(w, QComboBox):
+                data = w.currentData()
+                widgets[name] = {"text": w.currentText(),
+                                 "data": data if data is None or isinstance(data, (str, int, float, bool)) else None}
+            else:
+                widgets[name] = w.value()
+        files = {}
+        for key, fw, combos in (("bh", self.fw_bh, self.cb_bh), ("ly", self.fw_ly, self.cb_ly)):
+            files[key] = {"path": fw.filePath(), "delimiter": self.delims[key].currentData(),
+                          "columns": {k: cb.currentText() for k, cb in combos.items()}}
+        litho = dict(self._pending_litho)            # not yet applied entries are kept
+        for lit, btn in getattr(self, "btns", {}).items():
+            litho[lit] = {"color": btn.color().name(), "grain": self.grain_boxes[lit].currentData(),
+                          "pattern": self.pat_boxes[lit].currentData() or ""}
+        return config.make(widgets, files, litho, _plugin_version())
+
+    def save_settings_to_file(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Save settings", "borehole_sections_settings.json",
+                                              "Settings (*.json)")
+        if not path:
+            return
+        if not path.lower().endswith(".json"):
+            path += ".json"
+        try:
+            text = config.dumps(self._collect_settings())
+            with utils.atomic_open(path) as f:
+                f.write(text)
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, "Save settings", f"The settings could not be saved: {e}")
+            return
+        self._msg(f"Settings saved to {path}.")
+
+    def load_settings_from_file(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Load settings", "", "Settings (*.json);;All files (*)")
+        if not path:
+            return
+        try:
+            with open(path, "rb") as fh:
+                raw = fh.read(config.MAX_BYTES + 1)
+            settings = config.loads(raw.decode("utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError) as e:
+            QMessageBox.warning(self, "Load settings", f"This is not a usable settings file: {e}")
+            return
+        self._apply_settings(settings, path)
+
+    def _apply_settings(self, s, path=""):
+        # 1. the files (the delimiter first: it re-reads the file; then the path; then the chosen columns)
+        for key, fw, combos in (("bh", self.fw_bh, self.cb_bh), ("ly", self.fw_ly, self.cb_ly)):
+            item = s["files"].get(key)
+            if not item:
+                continue
+            dl = self.delims[key]
+            idx = dl.findData(item["delimiter"])
+            if idx >= 0:
+                dl.blockSignals(True)
+                dl.setCurrentIndex(idx)
+                dl.blockSignals(False)
+            if item["path"] and os.path.isfile(item["path"]):
+                fw.setFilePath(item["path"])
+                self._file_changed(key, item["path"])        # also when the path is the same as before
+                for k, text in item["columns"].items():
+                    cb = combos.get(k)
+                    if cb is not None and cb.findText(text) >= 0:
+                        cb.setCurrentIndex(cb.findText(text))
+            elif item["path"]:
+                self._msg(f"WARNING: the file {item['path']} of the settings was not found - choose it again.")
+        # 2. the check boxes, drop-downs and numbers
+        known = self._settings_widgets()
+        applied = skipped = 0
+        for name, value in s["widgets"].items():
+            w = known.get(name)
+            if w is None:
+                skipped += 1
+                continue
+            if isinstance(w, QCheckBox) and isinstance(value, bool):
+                w.setChecked(value)
+            elif isinstance(w, QComboBox) and isinstance(value, dict):
+                i = w.findData(value["data"]) if value["data"] is not None else -1
+                if i < 0:
+                    i = w.findText(value["text"])
+                if i < 0:
+                    skipped += 1
+                    continue
+                w.setCurrentIndex(i)
+            elif isinstance(w, (QSpinBox, QDoubleSpinBox)) and isinstance(value, (int, float)) \
+                    and not isinstance(value, bool):
+                w.setValue(value)
+            else:
+                skipped += 1
+                continue
+            applied += 1
+        # 3. the lithologies (now when the table exists, else when the data are loaded)
+        self._pending_litho = dict(s["lithologies"])
+        self._apply_pending_litho()
+        waiting = len(self._pending_litho)
+        self._msg(f"Settings loaded{' from ' + path if path else ''}: {applied} values"
+                  + (f", {skipped} skipped" if skipped else "")
+                  + (f"; {waiting} lithologies wait for the data (press Load data)." if waiting
+                     else ".") + " Press Load data to read the files.")
+
+    def _apply_pending_litho(self):
+        """Colour, grain size and pattern from a loaded settings file for the lithologies of the table."""
+        btns = getattr(self, "btns", {})
+        for lit in [name for name in self._pending_litho if name in btns]:
+            entry = self._pending_litho.pop(lit)
+            if "color" in entry:
+                btns[lit].setColor(QColor(entry["color"]))
+            gb = self.grain_boxes[lit]
+            if entry.get("grain") is not None and gb.findData(entry["grain"]) >= 0:
+                gb.setCurrentIndex(gb.findData(entry["grain"]))
+            pb = self.pat_boxes[lit]
+            if entry.get("pattern") is not None and pb.findData(entry["pattern"]) >= 0:
+                pb.setCurrentIndex(pb.findData(entry["pattern"]))
 
     def current_colors(self):
         return {lit: b.color() for lit, b in getattr(self, "btns", {}).items()}
@@ -1906,9 +2070,15 @@ class BoreholeDialog(QDialog):
             return sc
 
         try:
-            with _busy():                                # the correlation can take seconds
+            # the correlation can take seconds in a long section: a progress window with Cancel (it shows
+            # only when the work lasts longer than a moment)
+            with _LongTask(self, "2D section", "Building the section"):
                 v = SectionViewer(build(None, _edits.SectionEdits() if len(proj) > 1 else None),
                                   self, proj, build, strat)
+        except core.Cancelled:
+            self.iface.messageBar().pushMessage("2D section", "The creation of the section was cancelled.",
+                                                level=Qgis.MessageLevel.Info, duration=5)
+            return
         except Exception as e:
             QMessageBox.warning(self, "2D section", f"{type(e).__name__}: {e}")
             return
@@ -1996,7 +2166,8 @@ class BoreholeDialog(QDialog):
                                                       mode, self.sp_k.value(), self.sp_maxd.value())
                     solids = model3d.prisms_to_solids(prisms)
                     name, layer_group = "Grid blocks", "3D grid model"
-                    what = f"Grid model ({info['cells']} cells of {info['cell']:.1f} m)"
+                    what = (f"Grid model ({info['cells']} cells of {info['cell']:.1f} m, "
+                            f"{info.get('engine', 'pure Python')})")
             except core.Cancelled:
                 cancelled = True
             except Exception as e:
@@ -2029,7 +2200,8 @@ class BoreholeDialog(QDialog):
         """Put a new model into the viewer chosen in 'Open the created model in' only
         (0 = plugin's viewer in the web browser, 1 = QGIS 3D layers) and open it."""
         if self.cb_out.currentIndex() == 0:
-            before = (dict(self.scene3d), dict(self.scene3d_colors), dict(self.scene3d_bhs))
+            stores = (self.scene3d, self.scene3d_colors, self.scene3d_bhs)
+            before = utils.snapshot_stores(*stores)
             for name, sol in groups.items():
                 if sol:
                     self.scene3d[name] = sol
@@ -2037,15 +2209,16 @@ class BoreholeDialog(QDialog):
                     self.scene3d.pop(name, None)
             self.scene3d_colors.update(colors)
             self.scene3d_bhs.update({b.name: b for b in bhs})
-            if self.open_web_viewer():                  # the user cancelled: the new model is thrown away
-                for store, old in zip((self.scene3d, self.scene3d_colors, self.scene3d_bhs), before):
-                    store.clear()
-                    store.update(old)
+            result = self.open_web_viewer()
+            if result == "cancelled":                   # the new model is thrown away, the old ones stay
+                utils.restore_stores(stores, before)
                 self._model_cancelled()
                 return
-            self.iface.messageBar().pushMessage(
-                "3D", f"{what} - the plugin's 3D viewer was opened.",
-                level=Qgis.MessageLevel.Success, duration=8)
+            self._remember_for_export(groups, colors)
+            if result == "ok":
+                self.iface.messageBar().pushMessage(
+                    "3D", f"{what} - the plugin's 3D viewer was opened.",
+                    level=Qgis.MessageLevel.Success, duration=8)
             return
         reg = {}
         try:
@@ -2057,8 +2230,70 @@ class BoreholeDialog(QDialog):
         except core.Cancelled:                          # build_layers has removed its layers
             self._model_cancelled()
             return
+        self._remember_for_export(groups, colors)
         self._show_3d_result(count, n, err, what)
         self.open_qgis_3d_view()
+
+    def _remember_for_export(self, groups, colors):
+        """Keep the finished model for 'Export the models' (the lists are shared, not copied)."""
+        for name, sol in groups.items():
+            if sol:
+                self.export_models[name] = sol
+            else:
+                self.export_models.pop(name, None)
+        self.export_colors.update(colors)
+
+    def export_models_to_file(self):
+        """OBJ (+ MTL) or DXF of all the models made in this session, with a progress window."""
+        if not self.export_models:
+            QMessageBox.information(self, "Export the 3D models",
+                                    "There is no 3D model yet - create one (A or B) first.")
+            return
+        path, chosen = QFileDialog.getSaveFileName(
+            self, "Export the 3D models", "", "Wavefront OBJ (*.obj);;AutoCAD DXF (*.dxf)")
+        if not path:
+            return
+        low = path.lower()
+        as_dxf = low.endswith(".dxf") or (not low.endswith(".obj") and "dxf" in chosen.lower())
+        if not low.endswith((".obj", ".dxf")):
+            path += ".dxf" if as_dxf else ".obj"
+        models = list(self.export_models.items())
+        center = self.chk_export_center.isChecked()
+
+        def progress(done, total):
+            core.progress(done, total, "Exporting the 3D models")
+        try:
+            with _LongTask(self, "Export the 3D models", "Exporting the 3D models"):
+                if as_dxf:
+                    ntri, nobj = export3d.write_dxf(path, models, self.export_colors, center, progress)
+                else:
+                    ntri, nobj = export3d.write_obj(path, models, self.export_colors, center,
+                                                    core.work_crs_authid(), progress)
+        except core.Cancelled:
+            self._model_cancelled()
+            return
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, "Export the 3D models", f"The export failed: {e}")
+            return
+        self.iface.messageBar().pushMessage(
+            "3D", f"Exported {ntri:,} triangles of {nobj} lithology bodies to {path}"
+                  + (" (+ the .mtl file with the colours)" if not as_dxf else "") + ".",
+            level=Qgis.MessageLevel.Success, duration=10)
+
+    def _export_box(self):
+        box = QGroupBox("Export the models (OBJ / DXF)")
+        v = QVBoxLayout(box)
+        self.chk_export_center = QCheckBox("Move the model to its centre (CAD / 3D programs with coordinates like 1e6)")
+        self.chk_export_center.setToolTip("The coordinates are those of the working CRS; the file says how much "
+                                          "the model was moved. Z is up, units are metres.")
+        v.addWidget(self.chk_export_center)
+        btn = QPushButton("Export all models of this session to OBJ / DXF...")
+        btn.setToolTip("OBJ: triangles + a .mtl file with the colours of the lithologies (Blender, MeshLab, ...).\n"
+                       "DXF: 3DFACE entities, one layer per lithology (AutoCAD, BricsCAD, QCAD, ...).\n"
+                       "Works for both viewers: the models are kept when they are made.")
+        btn.clicked.connect(self.export_models_to_file)
+        v.addWidget(btn)
+        return box
 
     def _model_cancelled(self):
         self.iface.messageBar().pushMessage(
@@ -2079,7 +2314,7 @@ class BoreholeDialog(QDialog):
             QMessageBox.information(self, "3D viewer", msg)
             return
         if web:
-            if self.open_web_viewer():              # the plugin's own WebGL viewer
+            if self.open_web_viewer() == "cancelled":      # the plugin's own WebGL viewer
                 self._model_cancelled()
         else:
             self.open_qgis_3d_view()                # the native QGIS 3D Map View
@@ -2138,7 +2373,7 @@ class BoreholeDialog(QDialog):
 
     def open_web_viewer(self):
         """Show all models created in this session in the plugin's own WebGL viewer.
-        Returns True when the user cancelled the preparation (nothing was opened)."""
+        Returns "ok", "cancelled" (the user stopped the preparation, nothing was opened) or "failed"."""
         failure = None
         with _LongTask(self, "3D viewer", "Preparing the 3D scene"):
             try:
@@ -2153,17 +2388,18 @@ class BoreholeDialog(QDialog):
                                              textures=self._textures(lithos))
                 path = viewer3d.write_html(scene)
             except core.Cancelled:
-                return True
+                return "cancelled"
             except Exception as e:
                 failure = e
         if failure is not None:
             e = failure
             QMessageBox.warning(self, "3D viewer", f"{type(e).__name__}: {e}")
-            return False
+            return "failed"
         if not viewer3d_window.open_in_browser(path):
             QMessageBox.warning(self, "3D viewer", f"The web browser could not be started. "
                                                    f"Open this file manually:\n{path}")
-        return False
+            return "failed"
+        return "ok"
 
     def _refresh_dem(self):
         self.cb_dem.clear()

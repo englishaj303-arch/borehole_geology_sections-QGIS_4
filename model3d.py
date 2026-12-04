@@ -18,7 +18,9 @@ import math
 
 from qgis.PyQt.QtGui import QColor
 
-from . import core
+from . import accel, core
+
+accel.set_logger(core.log_warning)
 
 
 # ------------------------------------------------------------------ helpers
@@ -75,6 +77,137 @@ def _plan_dist(b, x, y):
     return math.hypot(b.x + t * dx - x, b.y + t * dy - y)
 
 
+class _CollarIndex:
+    """Bucket grid over the collars of the boreholes: the nearest boreholes of a point without measuring
+    every borehole (a hundred of boreholes x tens of thousands of cells was the slow part of the grid and
+    the full model).  The result is EXACTLY the same as sorting all the boreholes by the distance of the
+    collar (a tie keeps the order of the boreholes), so the models do not change."""
+
+    SMALL = 24                          # up to this many boreholes the plain sort is as fast
+
+    def __init__(self, bhs):
+        self.bhs = bhs
+        self.inclined = [i for i, b in enumerate(bhs) if b.dip > 0.0 and b.depth > 0.0]
+        n = len(bhs)
+        self.brute = n <= self.SMALL
+        if self.brute:
+            return
+        xs, ys = [b.x for b in bhs], [b.y for b in bhs]
+        self.x0, self.y0 = min(xs), min(ys)
+        w, h = max(xs) - self.x0, max(ys) - self.y0
+        self.size = max(math.sqrt(max(w, 1e-6) * max(h, 1e-6) / n) * 1.5, max(w, h) / 200.0, 1e-6)
+        self.nx, self.ny = int(w / self.size) + 1, int(h / self.size) + 1
+        self.cells = {}
+        for i, (x, y) in enumerate(zip(xs, ys)):
+            self.cells.setdefault((int((x - self.x0) / self.size), int((y - self.y0) / self.size)), []).append(i)
+
+    def nearest(self, x, y, m):
+        """[(distance of the collar, index)] of the m nearest boreholes (all of them when fewer), the
+        nearest first; equal distances in the order of the boreholes."""
+        bhs = self.bhs
+        m = max(1, min(m, len(bhs)))
+        if self.brute:
+            return sorted((math.hypot(b.x - x, b.y - y), i) for i, b in enumerate(bhs))[:m]
+        cx, cy = math.floor((x - self.x0) / self.size), math.floor((y - self.y0) / self.size)
+        last = max(abs(cx), abs(cx - self.nx + 1), abs(cy), abs(cy - self.ny + 1))      # ring that reaches every cell
+        found, r = [], 0
+        while True:
+            for gx in range(cx - r, cx + r + 1):
+                edge_x = abs(gx - cx) == r
+                for gy in (range(cy - r, cy + r + 1) if edge_x else (cy - r, cy + r)):
+                    for i in self.cells.get((gx, gy), ()):
+                        b = bhs[i]
+                        found.append((math.hypot(b.x - x, b.y - y), i))
+            if len(found) >= m:
+                found.sort()
+                if found[m - 1][0] < r * self.size or r >= last:    # nothing unseen can be closer
+                    return found[:m]
+            elif r >= last:
+                found.sort()
+                return found[:m]
+            r += 1
+
+    def near_trace(self, x, y, maxdist):
+        """Is some borehole TRACE (the whole inclined hole, not only the collar) within maxdist of (x, y)?
+        The same answer as min(_plan_dist(b, x, y) for b in bhs) <= maxdist."""
+        if self.nearest(x, y, 1)[0][0] <= maxdist:     # a collar is a point of its trace
+            return True
+        return any(_plan_dist(self.bhs[i], x, y) <= maxdist for i in self.inclined)
+
+
+class _LevelNeighbours:
+    """For one grid cell: the k boreholes nearest to it (by the distance of their TRACE at that elevation)
+    at many elevations.  The pure Python method is the reference (the original loop); the NumPy method
+    ranks all the boreholes at once and then measures only the few best candidates exactly with the same
+    formulas, so both give the same result."""
+
+    MARGIN = 3                              # candidates kept beyond k (the ranking is approximate)
+
+    def __init__(self, bhs, cos_dip, k, maxdist):
+        self.bhs, self.cos_dip, self.k, self.maxdist = bhs, cos_dip, max(1, k), maxdist
+        self.np = accel.numpy_module()
+        if self.np is not None:
+            np = self.np
+            trig = [(math.sin(math.radians(b.dip)), math.sin(math.radians(b.azimuth)),
+                     math.cos(math.radians(b.azimuth))) for b in bhs]
+            self.X = np.array([b.x for b in bhs])
+            self.Y = np.array([b.y for b in bhs])
+            self.Z = np.array([b.z for b in bhs])
+            self.D = np.array([b.depth for b in bhs])
+            self.CD = np.array([cos_dip[id(b)] for b in bhs])
+            self.SI = np.array([t[0] for t in trig])
+            self.SA = np.array([t[1] for t in trig])
+            self.CA = np.array([t[2] for t in trig])
+
+    def _exact(self, j, zc, cx, cy):
+        b = self.bhs[j]
+        md_z = max(0.0, min(b.depth, (b.z - zc) / self.cos_dip[id(b)]))
+        bx, by, _ = b.point_at(md_z)
+        return math.hypot(bx - cx, by - cy)
+
+    def _python(self, cx, cy, zcs):
+        out = []
+        for zc in zcs:
+            z_dist = []
+            for j, b in enumerate(self.bhs):
+                d_z = self._exact(j, zc, cx, cy)
+                if self.maxdist <= 0 or d_z <= self.maxdist:
+                    z_dist.append((d_z, b))
+            z_dist.sort(key=lambda t: t[0])
+            out.append(z_dist[:self.k])
+        return out
+
+    def _numpy(self, cx, cy, zcs):
+        np = self.np
+        zc = np.asarray(zcs, dtype=float)[:, None]
+        md = np.clip((self.Z[None, :] - zc) / self.CD[None, :], 0.0, self.D[None, :])
+        horiz = md * self.SI[None, :]
+        d = np.hypot(self.X[None, :] + horiz * self.SA[None, :] - cx,
+                     self.Y[None, :] + horiz * self.CA[None, :] - cy)
+        kk = min(len(self.bhs), self.k + self.MARGIN)
+        cand = np.argsort(d, axis=1, kind="stable")[:, :kk].tolist()      # ties: the lower index first
+        out = []
+        for row, z in zip(cand, zcs):
+            z_dist = []
+            for j in sorted(row):                                         # the order of the boreholes
+                d_z = self._exact(j, z, cx, cy)
+                if self.maxdist <= 0 or d_z <= self.maxdist:
+                    z_dist.append((d_z, self.bhs[j]))
+            z_dist.sort(key=lambda t: t[0])
+            out.append(z_dist[:self.k])
+        return out
+
+    def at(self, cx, cy, zcs):
+        """[[(distance, borehole), ...] best first] for every elevation of zcs."""
+        if self.np is not None:
+            try:
+                return self._numpy(cx, cy, zcs)
+            except Exception as e:           # whatever goes wrong: the reference method
+                accel.note_fallback("grid_model", e)
+                self.np = None
+        return self._python(cx, cy, zcs)
+
+
 def grid_model(boreholes, cell=0.0, dz=2.0, mode="elevation", k=4, maxdist=0.0,
                margin=0.1, max_prisms=80000):
     """Block model on a square grid.
@@ -109,14 +242,15 @@ def grid_model(boreholes, cell=0.0, dz=2.0, mode="elevation", k=4, maxdist=0.0,
         raise ValueError(f"Grid of {nx} x {ny} cells is too large - increase the cell size.")
     prisms = []
     eps = 1.0
+    nearest = _LevelNeighbours(bhs, cos_dip, k, maxdist)
+    index = _CollarIndex(bhs)
     ncells = 0
     for ix in range(nx):
         core.progress(ix, nx, "Grid model - computing the cells")
         for iy in range(ny):
             cx, cy = x0 + (ix + 0.5) * cell, y0 + (iy + 0.5) * cell
-            dist = sorted(((math.hypot(b.x - cx, b.y - cy), b) for b in bhs),
-                          key=lambda t: t[0])
-            if maxdist > 0 and min(_plan_dist(b, cx, cy) for b in bhs) > maxdist:
+            dist = [(d, bhs[i]) for d, i in index.nearest(cx, cy, max(1, k))]     # the k nearest collars
+            if maxdist > 0 and not index.near_trace(cx, cy, maxdist):
                 continue                    # (an inclined hole counts with its whole trace, not the collar)
             near = [(d, b) for d, b in dist[:max(1, k)] if maxdist <= 0 or d <= maxdist]
             if not near:                    # only the deeper part of an inclined hole is near
@@ -133,25 +267,18 @@ def grid_model(boreholes, cell=0.0, dz=2.0, mode="elevation", k=4, maxdist=0.0,
             i_top = int(math.ceil(g / dz)) - 1          # the top block contains the ground surface
             i_min = int(math.floor(zbot / dz))
             seq = []
-            for i in range(i_top, i_min - 1, -1):
+            levels = range(i_top, i_min - 1, -1)
+            near_z = nearest.at(cx, cy, [(i + 0.5) * dz for i in levels])
+            for i, z_dist in zip(levels, near_z):
                 zc = (i + 0.5) * dz
                 dg = max(g - zc, 0.0)
                 if i == i_top and qt > 0:
                     dg = 0.0        # the top block holds the ground surface: a Quaternary cover
                                     # thinner than dz / 2 must not vanish
-                # weight boreholes by horizontal distance to their trace at elevation zc
-                z_dist = []
-                for b in bhs:
-                    cd = cos_dip[id(b)]
-                    md_z = max(0.0, min(b.depth, (b.z - zc) / cd))
-                    bx, by, _ = b.point_at(md_z)
-                    d_z = math.hypot(bx - cx, by - cy)
-                    if maxdist <= 0 or d_z <= maxdist:
-                        z_dist.append((d_z, b))
+                # (z_dist: the nearest boreholes by the distance of their trace at elevation zc)
                 if not z_dist:
                     seq.append((i, None, False))
                     continue
-                z_dist.sort(key=lambda t: t[0])
                 z_wts = [(1.0 / (d * d + eps), b) for d, b in z_dist[:max(1, k)]]
                 votes = {}
                 if qt > 0 and dg <= qt:                            # Quaternary cover
@@ -208,7 +335,7 @@ def grid_model(boreholes, cell=0.0, dz=2.0, mode="elevation", k=4, maxdist=0.0,
             if len(prisms) > max_prisms:
                 raise ValueError("The model would contain too many blocks - increase the "
                                  "cell size or the vertical step.")
-    return prisms, {"cell": cell, "cells": ncells, "nx": nx, "ny": ny}
+    return prisms, {"cell": cell, "cells": ncells, "nx": nx, "ny": ny, "engine": accel.engine_label()}
 
 
 # -------------------------------------------------------------- fence model
@@ -375,6 +502,11 @@ def _style_layer(layer, color, edges=False):
         mat = QgsPhongMaterialSettings()
         mat.setDiffuse(color)
         mat.setAmbient(color.darker(160))
+        try:                                # a soft highlight like the web viewer (rocks are matt, not plastic)
+            mat.setSpecular(QColor(40, 40, 40))
+            mat.setShininess(24)
+        except (AttributeError, TypeError) as e:
+            core.log_debug(f"3D material specular not available: {type(e).__name__}: {e}")
         sym.setMaterialSettings(mat)
         try:
             sym.setAddBackFaces(True)       # the faces are seen from both sides
@@ -450,7 +582,7 @@ def build_layers(solids, colors, group_name, edges=False, registry=None, volume=
     try:
         add(solids or [], " - panels" if volume else "")
         add(volume or [], " - volume")
-    except core.Cancelled:                 # discard what has been made so far
+    except BaseException:                  # cancelled or failed: discard what has been made so far
         QgsProject.instance().removeMapLayers(made)
         for lit in list((registry or {})):
             registry[lit] = [lid for lid in registry[lit] if lid not in made]
@@ -1149,19 +1281,25 @@ def smooth_model(boreholes, cell=0.0, dz=2.0, mode="elevation", k=4, maxdist=0.0
     cand_n = max(2 * k, 8)
     # how far an inclined hole can lie from its collar (horizontally)
     reach = {id(b): b.depth * math.sin(math.radians(b.dip)) for b in bhs}
+    index = _CollarIndex(bhs)
     cache = {}
 
     def column(x, y):
         key = (round(x, 6), round(y, 6))
         if key in cache:
             return cache[key]
-        dl = sorted(((math.hypot(b.x - x, b.y - y), b) for b in bhs), key=lambda t: t[0])
-        cands = [b for _, b in dl[:cand_n]]
+        # the nearest collars only (all that the code below needs: the first cand_n + 1 and the inclined
+        # holes), found through the bucket grid instead of sorting every borehole for every node
+        near = index.nearest(x, y, cand_n)
+        dl = [(d, bhs[i]) for d, i in near]
+        cands = [b for _, b in dl]
         # a long inclined hole whose collar is farther than the candidates but whose trace can
         # pass under the point (as in grid_model, which looks at every hole) is a candidate too
-        if len(dl) > cand_n:
+        if len(bhs) > cand_n:
             dmax = dl[cand_n - 1][0]
-            cands += [b for d, b in dl[cand_n:] if reach[id(b)] > 0 and d - reach[id(b)] <= dmax]
+            taken = {i for _d, i in near}
+            far = sorted((math.hypot(bhs[i].x - x, bhs[i].y - y), i) for i in index.inclined if i not in taken)
+            cands += [bhs[i] for d, i in far if reach[id(bhs[i])] > 0 and d - reach[id(bhs[i])] <= dmax]
         wc = _shepard(dl, max(1, k))
         ws = sum(w for w, _ in wc)
         g = sum(w * b.z for w, b in wc) / ws                       # ground elevation
@@ -1241,8 +1379,7 @@ def smooth_model(boreholes, cell=0.0, dz=2.0, mode="elevation", k=4, maxdist=0.0
         def valid(i, j):
             if (i, j) not in ok:
                 x, y = x0 + i * cell, y0 + j * cell
-                ok[(i, j)] = (maxdist <= 0
-                              or min(_plan_dist(b, x, y) for b in bhs) <= maxdist)
+                ok[(i, j)] = maxdist <= 0 or index.near_trace(x, y, maxdist)
             return ok[(i, j)]
 
         def node(i, j):
