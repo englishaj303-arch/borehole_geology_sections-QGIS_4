@@ -2,6 +2,7 @@
 import contextlib
 import csv
 import functools
+import heapq
 import difflib
 import io
 import itertools
@@ -719,6 +720,9 @@ def _convert_to_work_crs(bhs, raw_line, src, src_id, warnings):
     return work_id
 
 
+MAX_ISSUES_PER_BOREHOLE = 5       # overlaps / gaps listed for one borehole (the rest is only counted)
+
+
 def build_boreholes(h1, r1, m1, h2, r2, m2, crs_key="sjtsk", utm_zone=None, utm_south=False):
     """m1: dict name,x,y,z,depth[,azimuth,dip] -> column index (-1 = none).
     m2: dict name,top,bottom,litho[,strat] -> column index (-1 = none).
@@ -907,12 +911,28 @@ def build_boreholes(h1, r1, m1, h2, r2, m2, crs_key="sjtsk", utm_zone=None, utm_
                                         f"older ({age_label(prev_aged.age)}) at {L.top} m - "
                                         "fault or data error?")
                     prev_aged = L
+            if bh.layers[0].top > 0.01:
+                warnings.append(f"{bh.name}: the first layer starts at {bh.layers[0].top} m, "
+                                f"nothing is described from the surface to that depth")
+            n_issue = 0
             for _a, b in zip(bh.layers, bh.layers[1:]):
+                problem = None
                 if b.top < running_bottom - 1e-6:
-                    warnings.append(f"{bh.name}: overlapping layers at {b.top} m")
+                    problem = f"{bh.name}: overlapping layers at {b.top} m"
                 elif b.top > running_bottom + 1e-6:
-                    warnings.append(f"{bh.name}: gap between {running_bottom} and {b.top} m")
+                    problem = f"{bh.name}: gap between {running_bottom} and {b.top} m"
+                if problem:
+                    n_issue += 1
+                    if n_issue <= MAX_ISSUES_PER_BOREHOLE:
+                        warnings.append(problem)
                 running_bottom = max(running_bottom, b.bottom)
+            if n_issue > MAX_ISSUES_PER_BOREHOLE:
+                warnings.append(f"{bh.name}: {n_issue - MAX_ISSUES_PER_BOREHOLE} more overlaps or gaps "
+                                "of layers not listed")
+            n_aged = sum(1 for L in bh.layers if L.age)
+            if 0 < n_aged < len(bh.layers):
+                warnings.append(f"{bh.name}: stratigraphy is missing for {len(bh.layers) - n_aged} of "
+                                f"{len(bh.layers)} layers (they are treated as unknown age)")
         else:
             warnings.append(f"{bh.name}: no layers")
     for raw in sorted(bad_strat):
@@ -1990,10 +2010,15 @@ def _bridge_holes(rings):
         others = [e for h in todo[1:] for e in _ring_edges(h)]
         own = _ring_edges(hole)
         edges = _ring_edges(outer)
-        pairs = sorted(((outer[a][0] - hole[b][0]) ** 2 + (outer[a][1] - hole[b][1]) ** 2, a, b)
-                       for a in range(len(outer)) for b in range(len(hole)))
+        # the candidate pairs as a heap: the nearest pair first (the same order as a full sort), but only as
+        # many pairs are taken out as are needed until a visible one is found
+        pairs = [((outer[a][0] - hole[b][0]) ** 2 + (outer[a][1] - hole[b][1]) ** 2, a, b)
+                 for a in range(len(outer)) for b in range(len(hole))]
+        heapq.heapify(pairs)
+        nearest_pair = pairs[0]
         best = None
-        for _d, i, j in pairs:
+        while pairs:
+            _d, i, j = heapq.heappop(pairs)
             p, q = outer[i], hole[j]
             mid = ((p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0)
             if not inside_polygon(mid):
@@ -2017,7 +2042,7 @@ def _bridge_holes(rings):
                            "a connection lying inside the polygon (invalid or degenerate "
                            "geometry); the nearest vertices were used and the fill of that "
                            "polygon may show an artefact")
-            _d, i, j = pairs[0]
+            _d, i, j = nearest_pair
         else:
             i, j = best
         outer = (outer[:i + 1] + hole[j:] + hole[:j] + [hole[j], outer[i]] + outer[i + 1:])
@@ -2632,6 +2657,22 @@ def hatch_brush(code, color=None):
     return _patterns.pattern_brush(code, 0.35, color) if code else None
 
 
+# Look of the 2D section that the dialog sets before a section is built (kept out of the long argument list):
+# label level "full" / "compact" / "minimal" (used when labels are on) and the common opacity of the fill of the
+# layers and of their hatching (1 = opaque, the hatching keeps its slightly lighter 0.85 relative to it).
+LABEL_LEVELS = ("full", "compact", "minimal")
+SECTION_STYLE = {"label_level": "full", "alpha": 1.0}
+
+
+def set_section_style(label_level="full", alpha=1.0):
+    SECTION_STYLE["label_level"] = label_level if label_level in LABEL_LEVELS else "full"
+    try:
+        a = float(alpha)
+    except (TypeError, ValueError):
+        a = 1.0
+    SECTION_STYLE["alpha"] = min(1.0, max(0.1, a)) if math.isfinite(a) else 1.0
+
+
 def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
                         curvature=0.6, roundness=0.6, merge_same=False,
                         use_dip=True, transitions=True, faults=None, bedrock_dip=0.0,
@@ -2702,7 +2743,7 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
         if brush is not None:
             h = item_poly(brush)
             h.setZValue(z)
-            h.setOpacity(0.85)
+            h.setOpacity(0.85 * SECTION_STYLE["alpha"])
             hatch_items.append(h)
 
     # correlation polygons
@@ -2755,6 +2796,7 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
                 shape.closeSubpath()
             it = scene.addPath(shape, QPen(c.darker(150), 0.6), QBrush(c))
             it.setZValue(0)
+            it.setOpacity(SECTION_STYLE["alpha"])
             add_hatch(lambda b, shape=shape: scene.addPath(shape, no_pen, b), lit, 0.5)
         for n_f, fpts in enumerate(flines, start=1):
             pen = QPen(QColor(170, 0, 0), 2.6)
@@ -2779,6 +2821,7 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
             q_lay = QPolygonF([QPointF(px, py) for px, py in cg["quad"](L.top, L.bottom)])
             r = scene.addPolygon(q_lay, QPen(Qt.GlobalColor.black, 0.8), QBrush(c))
             r.setZValue(2)
+            r.setOpacity(SECTION_STYLE["alpha"])
             add_hatch(lambda b, q_lay=q_lay: scene.addPolygon(q_lay, no_pen, b), L.litho, 2.5)
         if dashed:
             # dashed outline on a white halo: stays readable above lithologic patterns
@@ -2792,13 +2835,16 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
             x_top, y_top = cg["x0"], cg["y0"]
             x_bot, y_bot = cg["x1"], cg["y1"]
             z_bot = bh.z_at(bh.depth)
+            level = SECTION_STYLE["label_level"]
             text(bh.name, x_top, y_top - 36, 9, "c", True)
-            text(f"{bh.z:.2f}", x_top, y_top - 20, 8)
-            text(f"{z_bot:.2f}", x_bot, y_bot + 3, 8)
-            info_lbl = f"d={p.d_top - d0:.1f} m\noff={p.offset:.1f} m"
-            if bh.dip > 0:
-                info_lbl += f"\naz={bh.azimuth:g}°, dip={bh.dip:g}°"
-            text(info_lbl, x_top, Y(zmin) + 22, 7)
+            if level != "minimal":
+                text(f"{bh.z:.2f}", x_top, y_top - 20, 8)
+                text(f"{z_bot:.2f}", x_bot, y_bot + 3, 8)
+            if level == "full":
+                info_lbl = f"d={p.d_top - d0:.1f} m\noff={p.offset:.1f} m"
+                if bh.dip > 0:
+                    info_lbl += f"\naz={bh.azimuth:g}°, dip={bh.dip:g}°"
+                text(info_lbl, x_top, Y(zmin) + 22, 7)
 
     # interfaces between stratigraphic sequences of different age
     strat_pen = QPen(QColor(30, 30, 30), 2.6)

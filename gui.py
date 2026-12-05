@@ -1,18 +1,18 @@
-from qgis.PyQt.QtCore import Qt, QEvent, QEventLoop, QRectF, QSize, QSortFilterProxyModel, QTimer, pyqtSignal
+from qgis.PyQt.QtCore import Qt, QEvent, QEventLoop, QPointF, QRectF, QSize, QSortFilterProxyModel, QTimer, pyqtSignal
 from qgis.PyQt.QtGui import (QColor, QGuiApplication, QIcon, QImage, QPainter, QPdfWriter,
                              QStandardItem, QStandardItemModel,
-                             QPageSize, QPageLayout, QPixmap)
+                             QPageSize, QPageLayout, QPen, QPixmap, QPolygonF)
 from qgis.PyQt.QtSvg import QSvgGenerator
 from qgis.PyQt.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QTabWidget, QWidget, QGroupBox, QFormLayout,
     QComboBox, QCheckBox, QPushButton, QLabel, QPlainTextEdit, QTableWidget,
     QTableWidgetItem, QHeaderView, QDoubleSpinBox, QGraphicsView, QFileDialog,
-    QMessageBox, QSplitter, QSpinBox, QScrollArea, QFrame, QListWidget, QListWidgetItem,
+    QSplitter, QSpinBox, QScrollArea, QFrame, QListWidget, QListWidgetItem,
     QApplication, QInputDialog, QLineEdit, QListView, QProgressDialog,
 )
 from qgis.core import (
     Qgis, QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsCsException, QgsGeometry,
-    QgsPointXY, QgsProject, QgsRasterLayer,
+    QgsPointXY, QgsProject, QgsRasterLayer, QgsRectangle,
 )
 from qgis.gui import QgsColorButton, QgsFileWidget, QgsMapTool, QgsRubberBand
 
@@ -28,7 +28,9 @@ import math
 import time
 from dataclasses import replace
 
-from . import accel, config, core, export3d, logs, model3d, patterns, utils, viewer3d, viewer3d_window
+from . import accel, config, core, export3d, i18n, logs, model3d, patterns, settings, utils, viewer3d, viewer3d_window
+from .i18n import tr
+from .qt_i18n import MessageBox as QMessageBox, english_text, find_english, retranslate
 from . import edits as _edits
 from .section_editor import SectionEditor
 
@@ -47,8 +49,8 @@ def _plugin_version():
     try:
         parser = configparser.ConfigParser()
         parser.read(os.path.join(os.path.dirname(os.path.abspath(__file__)), "metadata.txt"), encoding="utf-8")
-        return parser["general"]["version"]
-    except Exception:                                 # only informative: never a reason to fail
+        return parser.get("general", "version", fallback="")
+    except (OSError, configparser.Error):             # only informative: never a reason to fail
         return ""
 
 
@@ -67,8 +69,8 @@ class _LongTask:
     SHOW_AFTER = 0.8                  # seconds
 
     def __init__(self, parent, title, first_step):
-        self.dlg = QProgressDialog(first_step, "Cancel", 0, 0, parent)
-        self.dlg.setWindowTitle(title)
+        self.dlg = QProgressDialog(tr(first_step), tr("Cancel"), 0, 0, parent)
+        self.dlg.setWindowTitle(tr(title))
         self.dlg.setWindowModality(Qt.WindowModality.ApplicationModal)   # nothing else is clicked meanwhile
         self.dlg.setMinimumDuration(2 ** 30)       # shown by this class, not by Qt's own timer
         self.dlg.setAutoClose(False)
@@ -109,7 +111,7 @@ class _LongTask:
                 self.cursor = False
             self.dlg.show()
         if self.shown:
-            lines = [self.step]
+            lines = [tr(self.step)]
             if done is not None and total:
                 frac = min(1.0, max(0.0, done / total))
                 if not self.determinate:
@@ -118,12 +120,12 @@ class _LongTask:
                 self.dlg.setValue(int(frac * 1000))
                 spent = now - self.step_t0
                 if frac > 0.03 and spent > 2.0:
-                    lines.append(f"This step: about {_fmt_time(spent * (1 - frac) / frac)} left")
+                    lines.append(tr("This step: about {} left").replace("{}", _fmt_time(spent * (1 - frac) / frac)))
             elif self.determinate:
                 self.determinate = False
                 self.dlg.setRange(0, 0)
-            lines.append(f"Elapsed: {_fmt_time(now - self.t0)}")
-            lines.append("Please wait. Cancel stops the creation and discards what has been made so far.")
+            lines.append(tr("Elapsed: {}").replace("{}", _fmt_time(now - self.t0)))
+            lines.append(tr("Please wait. Cancel stops the creation and discards what has been made so far."))
             self.dlg.setLabelText("\n".join(lines))
         if self.shown:
             QApplication.processEvents()          # the window is modal: only it can be clicked
@@ -276,6 +278,12 @@ class SectionLineTool(QgsMapTool):
             self.rb.reset(Qgis.GeometryType.Line)
             self.cancelled.emit()
 
+    def abort_silently(self):
+        """A deliberate leave of the tool: deactivate() must not emit `aborted` (it would show the dialog again)."""
+        self._finished = True
+        self.points = []
+        self.rb.reset(Qgis.GeometryType.Line)
+
     def activate(self):
         self._finished = False
         self.points = []
@@ -361,6 +369,7 @@ class SectionViewer(QDialog):
                  title="Geological cross section"):
         super().__init__(parent)
         self.setWindowTitle(title)
+        self.setWindowFlag(Qt.WindowType.WindowMinimizeButtonHint, True)
         editable = proj is not None and rebuild is not None and len(proj) > 1
         # the window with the editing panel is wider: the panel needs ~620 px, the section
         # keeps about the width it had
@@ -494,6 +503,9 @@ class SectionViewer(QDialog):
 
     def showEvent(self, e):
         super().showEvent(e)
+        if not getattr(self, "_translated", False):
+            self._translated = True
+            retranslate(self)
         self.fit()
         QTimer.singleShot(0, self._trim_height)
 
@@ -848,12 +860,55 @@ STRAT_HELP = _strat_help()
 GRAIN_CZ = {"silt": "prach", "clay": "jíl", "sand": "písek", "gravel": "štěrk"}
 
 
+def _tab_icon(index, color):
+    """Icon of tab `index` (0 data, 1 lithology, 2 logs, 3 2D section, 4 3D model, 5 settings), 16 x 16 px."""
+    pm = QPixmap(32, 32)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    pen = QPen(color, 2.2)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    if index == 0:                                     # table
+        p.drawRect(4, 6, 24, 20)
+        p.drawLine(4, 12, 28, 12)
+        p.drawLine(14, 6, 14, 26)
+    elif index == 1:                                   # colour swatches
+        for k, c in enumerate((QColor(214, 170, 90), QColor(150, 95, 60), QColor(140, 150, 160))):
+            p.fillRect(5, 5 + k * 8, 22, 6, c)
+        p.drawRect(5, 5, 22, 22)
+    elif index == 2:                                   # borehole log
+        p.drawRect(10, 4, 12, 24)
+        p.drawLine(10, 12, 22, 12)
+        p.drawLine(10, 19, 22, 19)
+    elif index == 3:                                   # section
+        p.drawRect(4, 6, 24, 20)
+        p.drawLine(4, 16, 12, 12)
+        p.drawLine(12, 12, 20, 18)
+        p.drawLine(20, 18, 28, 14)
+    elif index == 4:                                   # cube
+        p.drawPolygon(QPolygonF([QPointF(16, 3), QPointF(28, 10), QPointF(28, 22), QPointF(16, 29),
+                                 QPointF(4, 22), QPointF(4, 10)]))
+        p.drawLine(16, 16, 16, 29)
+        p.drawLine(16, 16, 4, 10)
+        p.drawLine(16, 16, 28, 10)
+    else:                                              # sliders
+        for y, x in ((8, 10), (16, 21), (24, 13)):
+            p.drawLine(4, y, 28, y)
+            p.setBrush(color)
+            p.drawEllipse(QPointF(x, y), 3, 3)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+    p.end()
+    return QIcon(pm)
+
+
 class BoreholeDialog(QDialog):
     def __init__(self, iface, parent=None):
         super().__init__(parent)
         self.iface = iface
         self.canvas = iface.mapCanvas()
         self.setWindowTitle("Borehole Geology Sections")
+        self.setWindowFlag(Qt.WindowType.WindowMinimizeButtonHint, True)      # minimize next to the close button
         _fit_to_screen(self, 720, 600)
         self.boreholes, self.colors, self.section_pts = [], {}, None
         self.hdr = {"bh": None, "ly": None}
@@ -872,7 +927,9 @@ class BoreholeDialog(QDialog):
         self.export_models, self.export_colors = {}, {}      # the models for the export (either viewer)
         self._pending_litho = {}             # lithology settings of a loaded file waiting for the data
 
+        i18n.set_language(settings.language())
         tabs = QTabWidget()
+        self.tabs = tabs
         lay = QVBoxLayout(self)
         lay.addWidget(tabs)
         tabs.addTab(_scrolled(self._tab_data()), "1. Data")
@@ -880,7 +937,172 @@ class BoreholeDialog(QDialog):
         tabs.addTab(_scrolled(self._tab_logs()), "3. Borehole logs")
         tabs.addTab(_scrolled(self._tab_2d()), "4. 2D section")
         tabs.addTab(_scrolled(self._tab_3d()), "5. 3D model")
+        tabs.addTab(_scrolled(self._tab_settings()), "6. Settings")
+        self._set_tab_icons()
         lay.addLayout(self._settings_row())
+        self._apply_language()
+
+    # ---- language and the remembered settings (tab 6)
+    def _translatable_combos(self):
+        """The combo boxes whose items are fixed texts of the plugin (not the columns of the user's files)."""
+        names = ("cb_logmode", "cb_xdip", "cb_utm_hemi", "cb_crs", "cb_dem")
+        found = [getattr(self, n) for n in names if hasattr(self, n)]
+        found += list(getattr(self, "delims", {}).values())
+        found += [w for n, w in vars(self).items() if n.startswith("set_") and isinstance(w, QComboBox)]
+        return found
+
+    def _apply_language(self):
+        retranslate(self, self._translatable_combos())
+        if hasattr(self, "_crs_changed"):
+            with contextlib.suppress(KeyError, ValueError, AttributeError, TypeError, IndexError):
+                self._crs_changed()
+
+    def _change_language(self, *_):
+        code = self.lang_combo.currentData()
+        if code is None or code == i18n.language():
+            return
+        i18n.set_language(code)
+        settings.set("language", code)
+        self._apply_language()
+        self._msg("Language set to English." if code == "en" else "Jazyk byl nastaven na češtinu.")
+
+    def _viewer_defaults_changed(self, *_):
+        if getattr(self, "_loading_defaults", False):
+            return
+        d = {"bg_theme": self.set_bg.currentData(), "ortho": self.set_ortho.isChecked(),
+             "shading": self.set_shading.currentData(), "specular": self.set_specular.value(),
+             "depth_shade": self.set_depth.value(), "ssao": self.set_ssao.isChecked(),
+             "ssao_strength": self.set_ssao_strength.value(), "pattern_strength": self.set_patstrength.value(),
+             "pattern_fill": self.set_patfill.currentData(), "nav_sensitivity": self.set_nav.value(),
+             "invert_y": self.set_invert.isChecked(), "label_size": self.set_labels.currentData()}
+        settings.set_viewer_defaults(viewer3d.clean_defaults(d))
+
+    def _reset_viewer_defaults(self):
+        settings.set_viewer_defaults({})
+        self._fill_viewer_defaults()
+        self._msg("The start values of the 3D viewer were reset.")
+
+    def _fill_viewer_defaults(self):
+        d = {**{"bg_theme": "light_grey", "ortho": False, "shading": "smooth", "specular": 0.25, "depth_shade": 0.25,
+                "ssao": False, "ssao_strength": 0.6, "pattern_strength": 0.6, "pattern_fill": "normal",
+                "nav_sensitivity": 1.0, "invert_y": False, "label_size": "medium"},
+             **viewer3d.clean_defaults(settings.viewer_defaults())}
+        self._loading_defaults = True
+        try:
+            for combo, key in ((self.set_bg, "bg_theme"), (self.set_shading, "shading"),
+                               (self.set_patfill, "pattern_fill"), (self.set_labels, "label_size")):
+                combo.setCurrentIndex(max(0, combo.findData(d[key])))
+            self.set_ortho.setChecked(d["ortho"])
+            self.set_invert.setChecked(d["invert_y"])
+            self.set_ssao.setChecked(d["ssao"])
+            for sp, key in ((self.set_specular, "specular"), (self.set_depth, "depth_shade"),
+                            (self.set_ssao_strength, "ssao_strength"), (self.set_patstrength, "pattern_strength"),
+                            (self.set_nav, "nav_sensitivity")):
+                sp.setValue(d[key])
+        finally:
+            self._loading_defaults = False
+
+    def _tab_settings(self):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        box = QGroupBox("Language")
+        form = QFormLayout(box)
+        self.lang_combo = QComboBox()
+        for code, name in i18n.LANGUAGES:
+            self.lang_combo.addItem(name, code)
+        self.lang_combo.setCurrentIndex(max(0, self.lang_combo.findData(i18n.language())))
+        self.lang_combo.currentIndexChanged.connect(self._change_language)
+        self.lang_combo.setToolTip("The language of the plugin windows and of the 3D viewer. It is remembered for "
+                                   "the next start of QGIS. Windows that are already open keep their language "
+                                   "until they are opened again.")
+        form.addRow("Language of the plugin", self.lang_combo)
+        note = QLabel("The choice is applied at once, remembered for the next start and used also in the 3D viewer "
+                      "(the next time it is opened).")
+        note.setWordWrap(True)
+        form.addRow(note)
+        lay.addWidget(box)
+
+        vb = QGroupBox("Start values of the 3D viewer")
+        vf = QFormLayout(vb)
+        self.set_bg = QComboBox()
+        for label, val in (("Light grey", "light_grey"), ("White", "white"), ("Dark", "dark")):
+            self.set_bg.addItem(label, val)
+        vf.addRow("Model background color", self.set_bg)
+        self.set_ortho = QCheckBox("Orthographic projection")
+        vf.addRow(self.set_ortho)
+        self.set_shading = QComboBox()
+        self.set_shading.addItem("Smooth surfaces", "smooth")
+        self.set_shading.addItem("Flat (faceted)", "flat")
+        vf.addRow("Shading", self.set_shading)
+
+        def spin(lo, hi, step):
+            sp = QDoubleSpinBox()
+            sp.setRange(lo, hi)
+            sp.setSingleStep(step)
+            sp.setDecimals(2)
+            return sp
+        self.set_specular = spin(0, 1, 0.05)
+        vf.addRow("Specular", self.set_specular)
+        self.set_depth = spin(0, 1, 0.05)
+        vf.addRow("Depth shading", self.set_depth)
+        self.set_ssao = QCheckBox("Ambient occlusion (SSAO)")
+        vf.addRow(self.set_ssao)
+        self.set_ssao_strength = spin(0, 1, 0.05)
+        vf.addRow("Strength", self.set_ssao_strength)
+        self.set_patstrength = spin(0, 1, 0.05)
+        vf.addRow("Pattern strength", self.set_patstrength)
+        self.set_patfill = QComboBox()
+        self.set_patfill.addItem("Normal", "normal")
+        self.set_patfill.addItem("Soft fill + crisp pattern", "soft")
+        vf.addRow("Pattern display", self.set_patfill)
+        self.set_nav = spin(0.2, 3.0, 0.1)
+        vf.addRow("Sensitivity", self.set_nav)
+        self.set_invert = QCheckBox("Invert vertical rotation")
+        vf.addRow(self.set_invert)
+        self.set_labels = QComboBox()
+        for label, val in (("Hidden", "off"), ("Small", "small"), ("Medium", "medium"), ("Large", "large")):
+            self.set_labels.addItem(label, val)
+        vf.addRow("Label size", self.set_labels)
+        b_reset = QPushButton("Reset the start values")
+        b_reset.clicked.connect(self._reset_viewer_defaults)
+        vf.addRow(b_reset)
+        hint = QLabel("These values are used each time the 3D viewer is opened; the controls of the viewer can "
+                      "still be changed there.")
+        hint.setWordWrap(True)
+        vf.addRow(hint)
+        lay.addWidget(vb)
+        self._fill_viewer_defaults()
+        for sp in (self.set_specular, self.set_depth, self.set_ssao_strength, self.set_patstrength, self.set_nav):
+            sp.valueChanged.connect(self._viewer_defaults_changed)
+        for cb in (self.set_bg, self.set_shading, self.set_patfill, self.set_labels):
+            cb.currentIndexChanged.connect(self._viewer_defaults_changed)
+        for ck in (self.set_ortho, self.set_ssao, self.set_invert):
+            ck.toggled.connect(self._viewer_defaults_changed)
+
+        gb = QGroupBox("Interface")
+        gf = QFormLayout(gb)
+        self.set_icons = QCheckBox("Icons on the tabs")
+        self.set_icons.setChecked(settings.get("icons_in_tabs"))
+        self.set_icons.toggled.connect(self._icons_toggled)
+        gf.addRow(self.set_icons)
+        lay.addWidget(gb)
+        info = QLabel(f"Borehole Geology Sections {_plugin_version()}\nThe settings above are stored in the QGIS "
+                      f"profile; the settings of tab 1-5 are saved with 'Save settings...'.")
+        info.setWordWrap(True)
+        lay.addWidget(info)
+        lay.addStretch(1)
+        return w
+
+    def _icons_toggled(self, on):
+        settings.set("icons_in_tabs", bool(on))
+        self._set_tab_icons()
+
+    def _set_tab_icons(self):
+        """Small icons on the tabs (drawn here, so they follow the light / dark theme of QGIS)."""
+        on = settings.get("icons_in_tabs")
+        fg = self.palette().windowText().color()
+        for i in range(self.tabs.count()):
+            self.tabs.setTabIcon(i, _tab_icon(i, fg) if on else QIcon())
 
     # ---- tabs
     def _file_group(self, title, fields, key):
@@ -892,7 +1114,7 @@ class BoreholeDialog(QDialog):
         dl = QComboBox()
         for label, val in core.DELIMITERS:
             dl.addItem(label, val)
-        form.addRow("Delimiter", dl)
+        form.addRow("CSV Delimiter", dl)
         combos = {}
         for k, label, _ in fields:
             cb = QComboBox()
@@ -1029,13 +1251,13 @@ class BoreholeDialog(QDialog):
         lay = QVBoxLayout(w)
         box = QGroupBox("Boreholes (one to four)")
         form = QFormLayout(box)
-        explain = QLabel("Choose the boreholes in one of two ways:\n"
-                         "1) on the map - select them in the 'Boreholes' layer (any QGIS selection "
-                         "tool) and press the button below;\n"
-                         "2) from the drop-down lists below - pick each borehole by its name.")
+        explain = QLabel("Choose up to four boreholes in one of two ways:\n"
+                         "1) in the lists below - pick each borehole by its name;\n"
+                         "2) in the map - select points of the 'Boreholes' layer with a QGIS selection tool "
+                         "and press the button: the selected boreholes are filled into the lists.")
         explain.setWordWrap(True)
         form.addRow(explain)
-        b_sel = QPushButton("Take selected boreholes from the map (max. 4)")
+        b_sel = QPushButton("Fill the lists from the selection in the map")
         b_sel.clicked.connect(self.logs_from_selection)
         form.addRow(b_sel)
         self.cb_logs = []
@@ -1178,6 +1400,18 @@ class BoreholeDialog(QDialog):
         self.chk_trans.setChecked(True)
         self.chk_lab = QCheckBox("Show labels")
         self.chk_lab.setChecked(True)
+        self.cb_labellevel = QComboBox()
+        for label, val in (("Full", "full"), ("Compact", "compact"), ("Minimal", "minimal")):
+            self.cb_labellevel.addItem(label, val)
+        self.cb_labellevel.setToolTip("Full: name, elevations, distance from the line, azimuth and dip. "
+                                      "Compact: name and elevations. Minimal: the name only.")
+        self.chk_lab.toggled.connect(self.cb_labellevel.setEnabled)
+        self.sp_alpha = QSpinBox()
+        self.sp_alpha.setRange(10, 100)
+        self.sp_alpha.setValue(100)
+        self.sp_alpha.setSuffix(" %")
+        self.sp_alpha.setToolTip("One opacity for the colour fill of the layers and for their hatching "
+                                 "(100 % = opaque).")
         self.chk_strat = QCheckBox("Show stratigraphic boundaries when the section opens")
         self.chk_strat.setChecked(False)
         lay.addWidget(self.chk_corr)
@@ -1185,6 +1419,10 @@ class BoreholeDialog(QDialog):
         lay.addWidget(self.chk_dip)
         lay.addWidget(self.chk_trans)
         lay.addWidget(self.chk_lab)
+        lbl_row = QFormLayout()
+        lbl_row.addRow("Label level", self.cb_labellevel)
+        lbl_row.addRow("Opacity of fill and hatching", self.sp_alpha)
+        lay.addLayout(lbl_row)
         lay.addWidget(self.chk_strat)
         b3 = QPushButton("Create cross section")
         b3.clicked.connect(self.create_section)
@@ -1362,13 +1600,25 @@ class BoreholeDialog(QDialog):
         self.lst_lit = QListWidget()
         self.lst_lit.setMaximumHeight(170)
         self.lst_lit.itemChanged.connect(self._apply_lithology_visibility)
+        self.ed_litfilter = QLineEdit()
+        self.ed_litfilter.setPlaceholderText("Filter lithologies...")
+        self.ed_litfilter.setClearButtonEnabled(True)
+        self.ed_litfilter.textChanged.connect(self._filter_lithologies)
+        v.addWidget(self.ed_litfilter)
         v.addWidget(self.lst_lit)
         row = QHBoxLayout()
         for text, state in (("Show all", True), ("Hide all", False)):
             b = QPushButton(text)
             b.clicked.connect(lambda _c=False, s=state: self._set_all_lithologies(s))
             row.addWidget(b)
+        b_inv = QPushButton("Invert selection")
+        b_inv.clicked.connect(self._invert_lithologies)
+        row.addWidget(b_inv)
         v.addLayout(row)
+        note = QLabel("One list for both viewers: it switches the QGIS 3D layers at once; the plugin's own viewer "
+                      "takes it the next time it is opened.")
+        note.setWordWrap(True)
+        v.addWidget(note)
         self.model_layers = {}              # lithology -> ids of the 3D layers
         return box
 
@@ -1391,6 +1641,46 @@ class BoreholeDialog(QDialog):
         self.box_lit.setVisible(self.lst_lit.count() > 0)
         self._apply_lithology_visibility()
 
+    def _web_lithologies(self):
+        return {lit for sol in self.scene3d.values() for _faces, lit in sol}
+
+    def _register_lithologies(self, lithos, colors):
+        """Add lithologies of a model for the plugin's own viewer (they have no QGIS layers) to the list."""
+        self.lst_lit.blockSignals(True)
+        for lit in sorted(lithos):
+            if not self.lst_lit.findItems(lit, Qt.MatchFlag.MatchExactly):
+                it = QListWidgetItem(lit)
+                it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                it.setCheckState(Qt.CheckState.Checked)
+                c = colors.get(lit)
+                if c is not None:
+                    pm = QPixmap(14, 14)
+                    pm.fill(QColor(c))
+                    it.setIcon(QIcon(pm))
+                self.lst_lit.addItem(it)
+        self.lst_lit.blockSignals(False)
+        self.box_lit.setVisible(self.lst_lit.count() > 0)
+
+    def _hidden_lithologies(self):
+        return [self.lst_lit.item(i).text() for i in range(self.lst_lit.count())
+                if self.lst_lit.item(i).checkState() != Qt.CheckState.Checked]
+
+    def _filter_lithologies(self, text):
+        needle = text.strip().casefold()
+        for i in range(self.lst_lit.count()):
+            it = self.lst_lit.item(i)
+            it.setHidden(bool(needle) and needle not in it.text().casefold())
+
+    def _invert_lithologies(self):
+        self.lst_lit.blockSignals(True)
+        for i in range(self.lst_lit.count()):
+            it = self.lst_lit.item(i)
+            if not it.isHidden():
+                on = it.checkState() == Qt.CheckState.Checked
+                it.setCheckState(Qt.CheckState.Unchecked if on else Qt.CheckState.Checked)
+        self.lst_lit.blockSignals(False)
+        self._apply_lithology_visibility()
+
     def _forget_removed_models(self):
         """Forget the 3D layers that were deleted from the QGIS project and the lithologies left without
         any layer (the list is then empty again and hides)."""
@@ -1402,8 +1692,9 @@ class BoreholeDialog(QDialog):
             else:
                 del self.model_layers[lit]
         self.lst_lit.blockSignals(True)
+        web = self._web_lithologies()
         for i in reversed(range(self.lst_lit.count())):
-            if self.lst_lit.item(i).text() not in self.model_layers:
+            if self.lst_lit.item(i).text() not in self.model_layers and self.lst_lit.item(i).text() not in web:
                 self.lst_lit.takeItem(i)
         self.lst_lit.blockSignals(False)
         self.box_lit.setVisible(self.lst_lit.count() > 0)
@@ -1428,7 +1719,7 @@ class BoreholeDialog(QDialog):
 
     # ---- data
     def _msg(self, s):
-        self.log.appendPlainText(s)
+        self.log.appendPlainText(tr(s))
 
     def _file_changed(self, key, path):
         if not path or not os.path.isfile(path):       # e.g. a path that is being typed
@@ -1612,7 +1903,7 @@ class BoreholeDialog(QDialog):
                 widgets[name] = w.isChecked()
             elif isinstance(w, QComboBox):
                 data = w.currentData()
-                widgets[name] = {"text": w.currentText(),
+                widgets[name] = {"text": english_text(w),
                                  "data": data if data is None or isinstance(data, (str, int, float, bool)) else None}
             else:
                 widgets[name] = w.value()
@@ -1649,11 +1940,11 @@ class BoreholeDialog(QDialog):
         try:
             with open(path, "rb") as fh:
                 raw = fh.read(config.MAX_BYTES + 1)
-            settings = config.loads(raw.decode("utf-8"))
+            loaded = config.loads(raw.decode("utf-8"))
         except (OSError, UnicodeDecodeError, ValueError) as e:
             QMessageBox.warning(self, "Load settings", f"This is not a usable settings file: {e}")
             return
-        self._apply_settings(settings, path)
+        self._apply_settings(loaded, path)
 
     def _apply_settings(self, s, path=""):
         # 1. the files (the delimiter first: it re-reads the file; then the path; then the chosen columns)
@@ -1689,7 +1980,7 @@ class BoreholeDialog(QDialog):
             elif isinstance(w, QComboBox) and isinstance(value, dict):
                 i = w.findData(value["data"]) if value["data"] is not None else -1
                 if i < 0:
-                    i = w.findText(value["text"])
+                    i = find_english(w, value["text"])
                 if i < 0:
                     skipped += 1
                     continue
@@ -1705,10 +1996,12 @@ class BoreholeDialog(QDialog):
         self._pending_litho = dict(s["lithologies"])
         self._apply_pending_litho()
         waiting = len(self._pending_litho)
-        self._msg(f"Settings loaded{' from ' + path if path else ''}: {applied} values"
-                  + (f", {skipped} skipped" if skipped else "")
-                  + (f"; {waiting} lithologies wait for the data (press Load data)." if waiting
-                     else ".") + " Press Load data to read the files.")
+        where = f" from {path}" if path else ""
+        text = f"Settings loaded{where}: {applied} values"
+        if skipped:
+            text += f", {skipped} skipped"
+        text += f"; {waiting} lithologies wait for the data (press Load data)." if waiting else "."
+        self._msg(text + " Press Load data to read the files.")
 
     def _apply_pending_litho(self):
         """Colour, grain size and pattern from a loaded settings file for the lithologies of the table."""
@@ -1777,22 +2070,43 @@ class BoreholeDialog(QDialog):
 
     # ---- borehole logs
     def logs_from_selection(self):
+        """Fill the four lists with the boreholes selected in the map: in the layer made by the plugin, else in
+        a layer called 'Boreholes', else in the active layer of QGIS - the first one that has a selection."""
         if not self._need_data():
             return
-        names = []
-        for lyr in self._bh_layers():
-            names += self._selected_names(lyr)
-        names = [n for n in dict.fromkeys(names) if any(b.name == n for b in self.boreholes)]
+        layers = list(self._bh_layers())
+        active = self.iface.activeLayer() if hasattr(self.iface, "activeLayer") else None
+        if active is not None and all(active.id() != lyr.id() for lyr in layers):
+            layers.append(active)
+        known = {b.name for b in self.boreholes}
+        names, selected, seen_layer = [], 0, False
+        for lyr in layers:
+            if not hasattr(lyr, "selectedFeatures") or lyr.fields().indexFromName("name") < 0:
+                continue
+            seen_layer = True
+            picked = self._selected_names(lyr)
+            selected += len(picked)
+            names = [n for n in dict.fromkeys(picked) if n in known]
+            if names:
+                break
         if not names:
-            QMessageBox.information(self, "Selection",
-                                    "Select boreholes in the 'Boreholes' map layer "
-                                    "(tab 1: Add boreholes to map).")
+            if not seen_layer:
+                text = ("There is no point layer 'Boreholes' with a 'name' column in the project. Add the boreholes "
+                        "to the map first (tab 1: Add boreholes to map).")
+            elif selected == 0:
+                text = ("Nothing is selected in the map. Select points of the 'Boreholes' layer with a QGIS "
+                        "selection tool (Select Features by Rectangle / by Value), then press this button again.")
+            else:
+                text = ("The selected points are not boreholes of the loaded data (their 'name' does not match). "
+                        "Press Load data again after changing the files.")
+            QMessageBox.information(self, "Selection", text)
             return
         if len(names) > 4:
             QMessageBox.information(self, "Selection",
                                     f"{len(names)} boreholes are selected - the first four are used.")
         for i, cb in enumerate(self.cb_logs):
-            cb.setCurrentIndex(cb.findData(names[i]) if i < len(names) else 0)
+            cb.setCurrentIndex(max(0, cb.findData(names[i])) if i < len(names) else 0)
+        self._msg(f"Borehole logs: {min(len(names), 4)} borehole(s) taken from the map selection.")
 
     def _log_boreholes(self):
         if not self._need_data():
@@ -2061,6 +2375,7 @@ class BoreholeDialog(QDialog):
         def build(faults, edits=None, proj=proj, opts=opts, bedrock=bedrock, strat=strat,
                   line=line, tol=tol, poly_cache=poly_cache):
             core.take_geometry_issues()                  # forget the problems of older builds
+            core.set_section_style(self.cb_labellevel.currentData(), self.sp_alpha.value() / 100.0)
             # colours and patterns of tab 2 are read again at every (re)generation
             sc = core.build_section_scene(proj, self.current_colors(), *opts, faults, bedrock, True,
                                           self.current_patterns(), off_tol=tol,
@@ -2112,6 +2427,7 @@ class BoreholeDialog(QDialog):
         v.finished.connect(lambda _r=0, v=v: self.viewers.remove(v) if v in self.viewers else None)
 
     def _section_options(self):
+        core.set_section_style(self.cb_labellevel.currentData(), self.sp_alpha.value() / 100.0)
         colors = self.current_colors()
         opts = (self.sp_vex.value(), self.chk_corr.isChecked(), self.chk_lab.isChecked(),
                 self.sp_curv.value(), self.sp_round.value(), self.chk_merge.isChecked(),
@@ -2150,6 +2466,22 @@ class BoreholeDialog(QDialog):
             return
         bhs = self._bh_subset()
         mode = "depth" if self.cb_gmode.currentIndex() == 1 else "elevation"
+        smooth = self.cb_gmethod.currentIndex() == 0
+        est = model3d.estimate_full_model(bhs, self.sp_cell.value(), smooth,
+                                          "rectangle" if self.cb_extent.currentIndex() == 1 else "hull")
+        if est is not None:
+            self._msg(f"Estimate: mesh {est['nx']} x {est['ny']} ({est['cell']:.1f} m), about "
+                      f"{est['columns']} columns and {est['bodies']} bodies.")
+            if est["too_large"]:
+                QMessageBox.warning(self, "3D full model",
+                                    f"The model would be too large (about {est['bodies']} bodies, mesh "
+                                    f"{est['nx']} x {est['ny']}). Increase the mesh / cell size.")
+                return
+            if est["large"] and QMessageBox.question(
+                    self, "3D full model",
+                    f"The model will have about {est['bodies']} bodies (mesh {est['nx']} x {est['ny']}) and "
+                    "may take several minutes. Continue?") != QMessageBox.StandardButton.Yes:
+                return
         failure = None
         cancelled = False
         with _LongTask(self, "3D full model", "Preparing the full model"):
@@ -2215,6 +2547,7 @@ class BoreholeDialog(QDialog):
                 self._model_cancelled()
                 return
             self._remember_for_export(groups, colors)
+            self._register_lithologies(self._web_lithologies(), colors)
             if result == "ok":
                 self.iface.messageBar().pushMessage(
                     "3D", f"{what} - the plugin's 3D viewer was opened.",
@@ -2260,15 +2593,15 @@ class BoreholeDialog(QDialog):
         models = list(self.export_models.items())
         center = self.chk_export_center.isChecked()
 
-        def progress(done, total):
+        def report_progress(done, total):
             core.progress(done, total, "Exporting the 3D models")
         try:
             with _LongTask(self, "Export the 3D models", "Exporting the 3D models"):
                 if as_dxf:
-                    ntri, nobj = export3d.write_dxf(path, models, self.export_colors, center, progress)
+                    ntri, nobj = export3d.write_dxf(path, models, self.export_colors, center, report_progress)
                 else:
                     ntri, nobj = export3d.write_obj(path, models, self.export_colors, center,
-                                                    core.work_crs_authid(), progress)
+                                                    core.work_crs_authid(), report_progress)
         except core.Cancelled:
             self._model_cancelled()
             return
@@ -2322,7 +2655,6 @@ class BoreholeDialog(QDialog):
     def _zoom_to_model(self):
         """Zoom the main canvas to the 3D layers: a new 3D Map View takes this extent."""
         try:
-            from qgis.core import QgsCoordinateTransform, QgsRectangle
             canvas = self.iface.mapCanvas()
             dest = canvas.mapSettings().destinationCrs()
             box = QgsRectangle()
@@ -2385,7 +2717,9 @@ class BoreholeDialog(QDialog):
                                              list(self.scene3d_bhs.values()), title,
                                              edges=self.chk_edges.isChecked(),
                                              progress=lambda fr: core.progress(fr, 1.0, "Preparing the 3D scene"),
-                                             textures=self._textures(lithos))
+                                             textures=self._textures(lithos),
+                                             defaults=settings.viewer_defaults(), i18n=i18n.viewer_bundle(),
+                                             hidden=self._hidden_lithologies())
                 path = viewer3d.write_html(scene)
             except core.Cancelled:
                 return "cancelled"
@@ -2505,9 +2839,10 @@ class BoreholeDialog(QDialog):
 
     # ---- closing / reopening the dialog: the red section line must not stay on the map
     def _leave_map(self):
-        if self.canvas.mapTool() is self.tool:
-            self.tool._finished = True     # a deliberate leave: deactivate() must not emit aborted
-            self.canvas.unsetMapTool(self.tool)    # (it would show the dialog being closed again)
+        with contextlib.suppress(RuntimeError):         # the canvas may already be deleted when QGIS closes
+            if self.canvas is not None and self.canvas.mapTool() is self.tool:
+                self.tool.abort_silently()
+                self.canvas.unsetMapTool(self.tool)
         self._drop_line_rb()
 
     def reject(self):                      # Esc
@@ -2552,7 +2887,7 @@ class BoreholeDialog(QDialog):
         with contextlib.suppress(RuntimeError):       # the canvas may already be deleted when QGIS is closing
             self._drop_line_rb()
             if self.canvas is not None:
-                self.tool._finished = True
+                self.tool.abort_silently()
                 self.canvas.unsetMapTool(self.tool)
                 sc = self.canvas.scene()
                 if sc is not None:

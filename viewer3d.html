@@ -132,6 +132,9 @@ select{background:var(--box);border:1px solid var(--line);border-radius:4px;padd
         <select id="shade"><option value="1">Smooth surfaces</option><option value="0">Flat (faceted)</option></select></div>
       <div class="row"><label for="spec" title="Soft highlight of the surfaces (rocks are matt: keep it low)">Specular</label><input id="spec" type="range" min="0" max="100" step="1" value="8"><span class="val" id="specv"></span></div>
       <div class="row"><label for="dsh" title="The lower parts of the model are a little darker: more depth when the model is rotated">Depth shading</label><input id="dsh" type="range" min="0" max="60" step="1" value="12"><span class="val" id="dshv"></span></div>
+      <div class="row"><label for="ssao" title="Darkens the creases and corners where the surfaces meet (screen-space ambient occlusion). It needs a little more of the graphics card."><input id="ssao" type="checkbox"> Ambient occlusion (SSAO)</label></div>
+      <div class="row" id="ssaorow"><label for="ssaos">Strength</label><input id="ssaos" type="range" min="0" max="100" step="1" value="60"><span class="val" id="ssaosv"></span></div>
+      <div class="row" id="ssaorrow"><label for="ssaor">Radius</label><input id="ssaor" type="range" min="30" max="300" step="5" value="100"><span class="val" id="ssaorv"></span></div>
       <label class="chk"><input type="checkbox" id="edges"> Edges</label>
       <div class="row" id="edgerow"><label for="edgek" title="Unit outlines: only the borders of the bodies and their sharp bends. Mesh wireframe: every edge of the faces.">Edge style</label>
         <select id="edgek"><option value="unit">Unit outlines</option><option value="all">Mesh wireframe</option></select></div>
@@ -255,21 +258,37 @@ const SCENE = /*SCENE_JSON*/null;
 const S = SCENE;
 const ORG = (S && S.origin) || [0, 0, 0];
 const $ = id => document.getElementById(id);
+const I18N = (S && S.i18n && typeof S.i18n === 'object') ? S.i18n : {};      // texts of another language (English: empty)
+function T(s) { return Object.prototype.hasOwnProperty.call(I18N, s) ? I18N[s] : s; }
+(function translatePage() {
+  if (!Object.keys(I18N).length) return;
+  const walk = n => {
+    if (n.nodeType === 3) {
+      const t = n.nodeValue.replace(/\s+/g, ' ').trim();
+      if (t && I18N[t] !== undefined) n.nodeValue = I18N[t];
+    } else if (n.nodeType === 1 && n.tagName !== 'SCRIPT' && n.tagName !== 'STYLE') {
+      ['title', 'placeholder', 'aria-label'].forEach(a => { const v = n.getAttribute(a); if (v && I18N[v] !== undefined) n.setAttribute(a, I18N[v]); });
+      n.childNodes.forEach(walk);
+    }
+  };
+  walk(document.body);
+  if (I18N[document.title] !== undefined) document.title = I18N[document.title];
+})();
 const canvas = $('gl');
 function fail(msg) { const e = $('err'); e.style.display = 'flex'; e.textContent = msg; document.body.classList.add('noside'); $('ptoggle').style.display = 'none'; }
-if (!S || !S.meshes || !S.meshes.length) { window.__webgl2_ok = true; fail('No model data.'); return; }
+if (!S || !S.meshes || !S.meshes.length) { window.__webgl2_ok = true; fail(T('No model data.')); return; }
 const gl = canvas.getContext('webgl2', {antialias: true, preserveDrawingBuffer: true, alpha: false});
 if (!gl) {
   window.__webgl2_ok = false;
   try { const t = document.createElement('canvas'); const g1 = t.getContext('webgl'); window.__webgl_info = 'WebGL 1: ' + (g1 ? 'available' : 'not available');
     if (g1) { const lc = g1.getExtension('WEBGL_lose_context'); if (lc) lc.loseContext(); } } catch (e) { window.__webgl_info = 'WebGL 1: unknown'; }
-  fail('WebGL 2 is not available in this window. Open the viewer in a web browser (Chrome, Edge, Firefox, Safari) instead.');
+  fail(T('WebGL 2 is not available in this window. Open the viewer in a web browser (Chrome, Edge, Firefox, Safari) instead.'));
   return;
 }
 window.__webgl2_ok = true;
 canvas.addEventListener('webglcontextlost', ev => {
   ev.preventDefault();
-  fail('The graphics context was lost (GPU reset or out of memory). Trying to restore it - if nothing happens reload the page (F5) or open the viewer in a web browser.');
+  fail(T('The graphics context was lost (GPU reset or out of memory). Trying to restore it - if nothing happens reload the page (F5) or open the viewer in a web browser.'));
 });
 // After the browser restores the context all buffers, textures and shaders are empty: the page is
 // built again from its own data; the faults the user added are carried over in sessionStorage.
@@ -280,7 +299,7 @@ canvas.addEventListener('webglcontextrestored', () => {
   location.reload();
 });
 $('title').textContent = S.title || '3D model';
-document.title = (S.title || '3D model') + ' - Borehole Geology';
+document.title = (S.title || '3D model') + T(' - Borehole Geology');
 
 // ------------------------------------------------------------------ matrices (column-major)
 function mul(a, b) {
@@ -384,6 +403,7 @@ void main(){
   vec3 dWx = dFdx(vWorld), dWy = dFdy(vWorld);
   vec3 n = safeNormal(cross(dFdx(vPosV), dFdy(vPosV)));
   vec3 wn = safeNormal(cross(dWx, dWy));          // the true (unscaled) world normal facing the viewer
+  vec3 wnFace = wn;                                // the pattern is projected by the FACE normal (not the smoothed one)
   float sl = length(vSN);
   if (uSmooth > 0.5 && sl > 0.05) {
     vec3 sw = vSN / sl;
@@ -404,7 +424,7 @@ void main(){
   float hz = clamp((vWorld.z - uZr.x) / max(uZr.y - uZr.x, 1e-3), 0.0, 1.0);
   vec3 col = base * min(l, 1.15) * (1.0 - uDepth * (1.0 - hz));
   if (uTexLayer >= 0.0) {          // pattern in world coordinates: plan view on tops, along the wall on vertical faces
-    vec2 t = vec2(-wn.y, wn.x);
+    vec2 t = vec2(-wnFace.y, wnFace.x);
     float tl = length(t);
     t = tl > 1e-4 ? t / tl : vec2(1.0, 0.0);
     if (t.x < -1e-3 || (abs(t.x) <= 1e-3 && t.y < 0.0)) t = -t;
@@ -413,7 +433,7 @@ void main(){
     // projection (slopes of about 13 to 29 degrees from the horizontal) the two are blended, so a slope has
     // no sharp seam of the hatching.  Each projection has its own derivatives: no jump of uv between the
     // neighbouring pixels can select the coarsest mip level (dark line along an edge).
-    float wPlan = smoothstep(0.22, 0.48, abs(wn.z));
+    float wPlan = smoothstep(0.22, 0.48, abs(wnFace.z));
     // size of one tile in metres: square on the plan; on a wall the vertical side is 1 / (vertical
     // scale) of the horizontal one, so the pattern looks undistorted (square on the screen) at any
     // vertical scale - as in the 2D sections
@@ -442,7 +462,7 @@ try {
   gl.bindAttribLocation(prog, 1, 'aSN');
   gl.linkProgram(prog);
   if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
-} catch (e) { fail('Shader error: ' + e.message); return; }
+} catch (e) { fail(T('Shader error: ') + e.message); return; }
 const U = {};
 ['uV', 'uP', 'uZs', 'uColor', 'uAlpha', 'uMode', 'uId', 'uClipAxis', 'uClipPos', 'uClipSign', 'uTex', 'uTexLayer', 'uTexScale', 'uTexAsp', 'uTexZ', 'uTexLine',
   'uSmooth', 'uSpec', 'uShin', 'uGloss', 'uPatStr', 'uSoft', 'uLightLines', 'uDepth', 'uZr', 'uHi', 'uOrtho']
@@ -584,12 +604,14 @@ const st = {
   fLabels: true, zs: 1, edges: !!S.edges_on, grid: true, ortho: false, bg: '', bgHex: '#e9eaee', dark: false, legend: true, clipAxis: -1, clipFlip: false, clipFrac: 0.5,
   bhMode: 2, bhNames: true, vis: {}, gvis: {}, op: {}, sel: [], tex: false, texSize: 100,
   smooth: DEF.shading !== 'flat', spec: dnum('specular', 0.08, 0, 1), depth: dnum('depth_shade', 0.12, 0, 0.6),
+  ssao: DEF.ssao === true, ssaoS: dnum('ssao_strength', 0.6, 0, 1), ssaoR: 1,
   patStr: dnum('pattern_strength', 0.9, 0, 1), soft: DEF.pattern_fill === 'soft',
   edgeKind: S.edge_kinds === 'unit' ? 'unit' : 'all', ghost: false, focus: true,
   sens: dnum('nav_sensitivity', 1, 0.2, 3), invY: DEF.invert_y === true, zcur: true, noBelow: false,
   bhSize: ['small', 'medium', 'large'].indexOf(DEF.label_size) >= 0 ? DEF.label_size : 'medium', bhDepth: false, bhSel: -1
 };
 lithos.forEach(l => { st.vis[l] = true; st.op[l] = 1; });
+(Array.isArray(S.hidden) ? S.hidden : []).forEach(l => { if (l in st.vis) st.vis[l] = false; });
 (S.groups || []).forEach(g => st.gvis[g] = true);
 { const r = horiz / sizeZ; st.zs = r <= 3 ? 1 : Math.min(30, Math.max(1, Math.round(r / 3 * 2) / 2)); }
 if (dnum('z_scale', 0, 0, 30) >= 0.5) st.zs = Math.round(dnum('z_scale', 1, 0.5, 30) * 2) / 2;
@@ -816,10 +838,84 @@ function drawBackground() {
   gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3);
   gl.depthMask(true); gl.enable(gl.DEPTH_TEST);
 }
+// ------------------------------------------------------------------ SSAO (screen-space ambient occlusion)
+// The scene is drawn into an off-screen buffer (colour + depth texture); a full-screen pass darkens the pixels
+// whose neighbours are clearly nearer to the camera (creases, corners).  Off: the scene is drawn directly.
+let aoProg = null, aoU = {}, aoFbo = null, aoCol = null, aoDep = null, aoW = 0, aoH = 0, aoOk = true;
+try {
+  const ap = gl.createProgram();
+  gl.attachShader(ap, compile(gl.VERTEX_SHADER, '#version 300 es\nout vec2 vUv;\nvoid main() {\n' +
+    '  vec2 q = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); vUv = q; gl_Position = vec4(q * 2.0 - 1.0, 0.0, 1.0);\n}'));
+  gl.attachShader(ap, compile(gl.FRAGMENT_SHADER, `#version 300 es
+precision highp float;
+uniform sampler2D uC; uniform sampler2D uD;
+uniform vec2 uPx; uniform vec4 uPj;        // 1 / size in pixels; P[10], P[14], P[5] * height / 2, ortho flag
+uniform float uStr; uniform float uRad;    // strength; radius in world units
+in vec2 vUv; out vec4 o;
+float lin(float d) { float z = d * 2.0 - 1.0; return uPj.w > 0.5 ? (uPj.y - z) / uPj.x : uPj.y / (z + uPj.x); }
+void main() {
+  vec4 c = texture(uC, vUv);
+  float d0 = texture(uD, vUv).r;
+  if (d0 >= 0.99999) { o = c; return; }
+  float z0 = lin(d0);
+  float rpx = clamp(uRad * (uPj.w > 0.5 ? uPj.z : uPj.z / z0), 2.0, 80.0);
+  float ang = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  float occ = 0.0;
+  for (int i = 0; i < 16; i++) {
+    float t = (float(i) + 0.5) / 16.0;
+    float a = ang + float(i) * 2.399963;
+    vec2 off = vec2(cos(a), sin(a)) * rpx * sqrt(t);
+    float zs = lin(texture(uD, vUv + off * uPx).r);
+    float diff = z0 - zs;                          // > 0: the neighbour is nearer to the camera
+    float w = clamp((diff - 0.02 * uRad) / uRad, 0.0, 1.0) * (1.0 - smoothstep(1.0, 3.0, diff / uRad));
+    occ += w;
+  }
+  float ao = 1.0 - uStr * 1.4 * occ / 16.0;
+  o = vec4(c.rgb * clamp(ao, 0.0, 1.0), c.a);
+}`));
+  gl.linkProgram(ap);
+  if (gl.getProgramParameter(ap, gl.LINK_STATUS)) {
+    aoProg = ap;
+    ['uC', 'uD', 'uPx', 'uPj', 'uStr', 'uRad'].forEach(n => aoU[n] = gl.getUniformLocation(ap, n));
+  }
+} catch (err) { aoProg = null; }
+function ensureAo() {
+  if (aoFbo && aoW === canvas.width && aoH === canvas.height) return aoOk;
+  if (aoFbo) { gl.deleteFramebuffer(aoFbo); gl.deleteTexture(aoCol); gl.deleteTexture(aoDep); }
+  aoW = canvas.width; aoH = canvas.height;
+  const mk = (ifmt, fmt, type) => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, ifmt, aoW, aoH, 0, fmt, type, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); return t; };
+  aoCol = mk(gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE);
+  aoDep = mk(gl.DEPTH_COMPONENT24, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT);
+  aoFbo = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, aoFbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, aoCol, 0);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, aoDep, 0);
+  aoOk = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  return aoOk;
+}
+function aoPass() {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.depthMask(true);
+  gl.useProgram(aoProg);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, aoCol);
+  gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, aoDep);
+  gl.uniform1i(aoU.uC, 1); gl.uniform1i(aoU.uD, 2);
+  gl.uniform2f(aoU.uPx, 1 / canvas.width, 1 / canvas.height);
+  gl.uniform4f(aoU.uPj, P[10], P[14], P[5] * canvas.height / 2, cam.ortho ? 1 : 0);
+  gl.uniform1f(aoU.uStr, st.ssaoS); gl.uniform1f(aoU.uRad, radius() * 0.03 * st.ssaoR);
+  gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.enable(gl.DEPTH_TEST);
+}
 function render() {
   updateMatrices();
   const b = bgColor();
-  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  const useAo = st.ssao && aoProg && ensureAo();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, useAo ? aoFbo : null);
   gl.viewport(0, 0, canvas.width, canvas.height);
   gl.disable(gl.SCISSOR_TEST);
   gl.clearColor(b[0], b[1], b[2], 1); gl.clearDepth(1);
@@ -830,6 +926,7 @@ function render() {
   drawMeshes(0);
   drawLines();
   gl.bindVertexArray(null);
+  if (useAo) aoPass();
   overlay();
 }
 
@@ -1058,7 +1155,7 @@ setInterval(() => {
 
 // ------------------------------------------------------------------ panel
 const body = document.body;
-$('ptoggle').onclick = () => { body.classList.toggle('noside'); $('ptoggle').textContent = body.classList.contains('noside') ? '\u25c2 Panel' : 'Panel \u25b8'; dirty(); };
+$('ptoggle').onclick = () => { body.classList.toggle('noside'); $('ptoggle').textContent = body.classList.contains('noside') ? T('\u25c2 Panel') : T('Panel \u25b8'); dirty(); };
 (function () {                                           // drag the splitter to resize the panel
   const split = $('split'), side = $('side'); let sx = null, sw = 0;
   split.addEventListener('pointerdown', e => { sx = e.clientX; sw = side.offsetWidth; split.setPointerCapture(e.pointerId); });
@@ -1097,7 +1194,7 @@ $('bgsel').onchange = e => {
 $('bgcol').oninput = e => { st.bgHex = e.target.value; st.bg = 'custom'; $('bgsel').value = 'custom'; applyBg(); };
 $('legchk').onchange = e => { st.legend = e.target.checked; legSig = null; dirty(); };
 applyBg();
-$('edges').checked = st.edges; if (!S.edges) { $('edges').disabled = true; $('edges').parentNode.title = 'Edges were not exported (they were switched off when the model was built, or the model is very large).'; }
+$('edges').checked = st.edges; if (!S.edges) { $('edges').disabled = true; $('edges').parentNode.title = T('Edges were not exported (they were switched off when the model was built, or the model is very large).'); }
 $('edges').onchange = e => { st.edges = e.target.checked; dirty(); };
 $('grid').onchange = e => { st.grid = e.target.checked; dirty(); };
 if (!(S.tex || []).length) { $('texrow').style.display = 'none'; $('texsrow').style.display = 'none'; }
@@ -1137,16 +1234,16 @@ const layersDiv = $('layers');
 let lastClicked = null;
 order.forEach(l => {
   const row = document.createElement('div'); row.className = 'lit';
-  const ey = document.createElement('input'); ey.type = 'checkbox'; ey.checked = true; ey.className = 'ey'; ey.title = 'Show / hide this lithology';
+  const ey = document.createElement('input'); ey.type = 'checkbox'; ey.checked = st.vis[l] !== false; ey.className = 'ey'; ey.title = T('Show / hide this lithology');
   ey.onclick = e => e.stopPropagation();
   ey.onchange = () => { st.vis[l] = ey.checked; syncRows(); dirty(); };
-  const col = document.createElement('input'); col.type = 'color'; col.value = colors[l].slice(0, 7); col.title = 'Colour';
+  const col = document.createElement('input'); col.type = 'color'; col.value = colors[l].slice(0, 7); col.title = T('Colour');
   col.onclick = e => e.stopPropagation();
   col.oninput = () => { colors[l] = col.value; dirty(); };
   const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = l; nm.title = l;
   const pc = document.createElement('span'); pc.className = 'pc';
   const tc = (S.litho_tex || {})[l], tt = (S.tex || []).find(q => q.code === tc);
-  if (tt) { const im = document.createElement('img'); im.className = 'pt'; im.src = tt.png; im.title = 'Pattern ' + tt.code; row.append(ey, col, im, nm, pc); }
+  if (tt) { const im = document.createElement('img'); im.className = 'pt'; im.src = tt.png; im.title = T('Pattern ') + tt.code; row.append(ey, col, im, nm, pc); }
   else row.append(ey, col, nm, pc);
   row.onclick = e => {
     if (e.shiftKey && lastClicked !== null) {
@@ -1164,11 +1261,11 @@ function syncRows() {
     r.row.classList.toggle('off', !st.vis[l]); eyes[l].checked = !!st.vis[l];
     r.pc.textContent = Math.round(st.op[l] * 100) + '%';
     r.pc.classList.toggle('dim', opOf(l) < 0.999);            // an opacity under 100 % (also the dimmed unselected ones)
-    r.pc.title = opOf(l) < 0.999 && opOf(l) !== st.op[l] ? 'Drawn at ' + Math.round(opOf(l) * 100) + ' % (Dim unselected layers)' : '';
+    r.pc.title = opOf(l) < 0.999 && opOf(l) !== st.op[l] ? T('Drawn at ') + Math.round(opOf(l) * 100) + T(' % (Dim unselected layers)') : '';
   });
   if ($('lsort').value === 'sel') relayout();
   const t = st.sel.length ? st.sel : null;
-  $('opinfo').textContent = t ? ('Selected: ' + (t.length > 3 ? t.length + ' layers' : t.join(', '))) : 'Nothing selected - the slider changes all layers';
+  $('opinfo').textContent = t ? (T('Selected: ') + (t.length > 3 ? t.length + ' layers' : t.join(', '))) : T('Nothing selected - the slider changes all layers');
   const ref = t ? st.op[t[0]] : (order.length ? st.op[order[0]] : 1);
   $('op').value = Math.round(ref * 100); $('opv').textContent = Math.round(ref * 100) + '%';
 }
@@ -1229,7 +1326,7 @@ $('shot').onclick = () => {
     const hbox = pad * 2 + rowH * (items.length + 1), x0 = 8 * k, y0 = 112 * k;
     const cs = getComputedStyle(body);
     x.fillStyle = st.dark ? 'rgba(38,41,48,.92)' : 'rgba(244,244,247,.92)'; x.fillRect(x0, y0, wmax, Math.min(hbox, canvas.height - y0 - 8 * k));
-    x.fillStyle = cs.color; x.font = 'bold ' + fs + 'px "Segoe UI", system-ui, sans-serif'; x.fillText('Legend', x0 + pad, y0 + pad + rowH / 2);
+    x.fillStyle = cs.color; x.font = 'bold ' + fs + 'px "Segoe UI", system-ui, sans-serif'; x.fillText(T('Legend'), x0 + pad, y0 + pad + rowH / 2);
     x.font = fs + 'px "Segoe UI", system-ui, sans-serif';
     items.forEach((it, n) => {
       const y = y0 + pad + rowH * (n + 1) + rowH / 2;
@@ -1240,7 +1337,7 @@ $('shot').onclick = () => {
     });
   }
   out.toBlob(b => {
-    if (!b) { alert('The image could not be created (the canvas is too large for this GPU).'); return; }
+    if (!b) { alert(T('The image could not be created (the canvas is too large for this GPU).')); return; }
     const a = document.createElement('a'); a.href = URL.createObjectURL(b);
     a.download = ((S.title || 'model3d').replace(/[^\w\-]+/g, '_')) + '.png';
     document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
@@ -1261,7 +1358,7 @@ function normFault(r) {
   r = r && typeof r === 'object' ? r : {};
   const nb = Math.max(traces.length - 1, 0), id = ++fSeq;
   return {
-    id, name: typeof r.name === 'string' && r.name.trim() ? r.name.slice(0, 60) : 'Fault ' + id,
+    id, name: typeof r.name === 'string' && r.name.trim() ? r.name.slice(0, 60) : T('Fault ') + id,
     vis: r.vis !== false, mode: r.mode === 'xy' || traces.length < 2 ? 'xy' : 'bh',
     a: Math.round(numIn(r.a, 0, nb, 0)), b: Math.round(numIn(r.b, 0, nb, Math.min(1, nb))),
     pos: numIn(r.pos, 0, 100, 50),
@@ -1328,7 +1425,7 @@ function mkVao(arr) {
   const v = gl.createVertexArray(); gl.bindVertexArray(v); gl.enableVertexAttribArray(0);
   gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0); gl.bindVertexArray(null); return {b, v};
 }
-function faultText(f) { return (f.name || 'Fault ' + f.id) + '  (dip ' + Math.round(f.dip) + '\u00b0 / ' + String(Math.round(f.dipdir) % 360).padStart(3, '0') + '\u00b0)'; }
+function faultText(f) { return (f.name || T('Fault ') + f.id) + '  (dip ' + Math.round(f.dip) + '\u00b0 / ' + String(Math.round(f.dipdir) % 360).padStart(3, '0') + '\u00b0)'; }
 function rebuildFaultGl() {
   freeFaultGl();
   for (const f of faults) {
@@ -1393,12 +1490,12 @@ function refreshDerived() {                        // texts and computed values 
   $('falv').textContent = f ? Math.round(f.alpha * 100) + '%' : '';
   if (!f) { $('fdist').textContent = ''; $('fstrike').textContent = ''; return; }
   const g = faultGeom(f);
-  $('fstrike').textContent = 'Strike ' + String(Math.round((f.dipdir + 270) % 360) % 360).padStart(3, '0') + '\u00b0' +
-    (g ? '  \u2022  width down the dip ' + r1(g.w, 1) + ' m' : '');
+  $('fstrike').textContent = T('Strike ') + String(Math.round((f.dipdir + 270) % 360) % 360).padStart(3, '0') + '\u00b0' +
+    (g ? T('  \u2022  width down the dip ') + r1(g.w, 1) + ' m' : '');
   if (f.mode === 'bh') {
     const A = bhPoint(f.a), B = bhPoint(f.b);
     if (A && B) { const L = Math.hypot(B[0] - A[0], B[1] - A[1]);
-      $('fdist').textContent = 'A\u2013B ' + r1(L, 1) + ' m  \u2022  the fault is ' + r1(L * f.pos / 100, 1) + ' m from A'; }
+      $('fdist').textContent = 'A\u2013B ' + r1(L, 1) + T(' m  \u2022  the fault is ') + r1(L * f.pos / 100, 1) + T(' m from A'); }
   }
   if (g) {
     if (f.autoTop && document.activeElement !== $('ftop')) $('ftop').value = r1(g.zt, 2);
@@ -1427,17 +1524,17 @@ function refreshList() {
   const box = $('flist'); box.textContent = '';
   faults.forEach(f => {
     const row = document.createElement('div'); row.className = 'fi' + (f.id === fSel ? ' sel' : '') + (f.vis ? '' : ' off');
-    const ey = document.createElement('input'); ey.type = 'checkbox'; ey.className = 'ey'; ey.checked = f.vis; ey.title = 'Show / hide this fault';
+    const ey = document.createElement('input'); ey.type = 'checkbox'; ey.className = 'ey'; ey.checked = f.vis; ey.title = T('Show / hide this fault');
     ey.onclick = e => e.stopPropagation();
     ey.onchange = () => { f.vis = ey.checked; refreshList(); dirty(); };
     const sw = document.createElement('span'); sw.className = 'sw'; sw.style.background = f.color;
-    const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = f.name || 'Fault ' + f.id; nm.title = nm.textContent;
+    const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = f.name || T('Fault ') + f.id; nm.title = nm.textContent;
     const ds = document.createElement('span'); ds.className = 'ds'; ds.textContent = Math.round(f.dip) + '\u00b0/' + String(Math.round(f.dipdir) % 360).padStart(3, '0') + '\u00b0';
     row.append(ey, sw, nm, ds);
     row.onclick = () => selectFault(f.id);
     box.appendChild(row);
   });
-  if (!faults.length) { const h = document.createElement('div'); h.className = 'hint'; h.style.padding = '2px 6px'; h.textContent = 'No faults yet - press \u201cAdd fault\u201d.'; box.appendChild(h); }
+  if (!faults.length) { const h = document.createElement('div'); h.className = 'hint'; h.style.padding = '2px 6px'; h.textContent = T('No faults yet - press \u201cAdd fault\u201d.'); box.appendChild(h); }
 }
 function selectFault(id) { fSel = id; refreshList(); toForm(); dirty(); }
 function changed() { rebuildFaultGl(); refreshList(); refreshDerived(); }
@@ -1447,7 +1544,7 @@ function addFault(src) {
   faults.push(f); fSel = f.id; rebuildFaultGl(); refreshList(); toForm();
 }
 $('fadd').onclick = () => addFault();
-$('fdup').onclick = () => { const f = curFault(); if (f) { const c = Object.assign({}, f); c.name = f.name + ' (copy)'; c.pos = Math.min(100, f.pos + 5); if (f.mode === 'xy') { const off = Math.max(1, Math.round(0.03 * Math.max(bmax[0] - bmin[0], bmax[1] - bmin[1]))); c.x = f.x + off; c.y = f.y + off; } addFault(c); } };
+$('fdup').onclick = () => { const f = curFault(); if (f) { const c = Object.assign({}, f); c.name = f.name + T(' (copy)'); c.pos = Math.min(100, f.pos + 5); if (f.mode === 'xy') { const off = Math.max(1, Math.round(0.03 * Math.max(bmax[0] - bmin[0], bmax[1] - bmin[1]))); c.x = f.x + off; c.y = f.y + off; } addFault(c); } };
 $('fdel').onclick = () => {
   const i = faults.findIndex(f => f.id === fSel); if (i < 0) return;
   faults.splice(i, 1); fSel = faults.length ? faults[Math.min(i, faults.length - 1)].id : null;
@@ -1456,7 +1553,7 @@ $('fdel').onclick = () => {
 function onForm(fn) { return e => { const f = curFault(); if (!f) return; fn(f, e); changed(); }; }
 const numOr = (id, lo, hi, cur) => numIn($(id).value, lo, hi, cur);
 $('fname').oninput = onForm(f => { f.name = $('fname').value.slice(0, 60); });      // may be empty while the user retypes it
-$('fname').onchange = onForm(f => { if (!f.name.trim()) { f.name = 'Fault ' + f.id; $('fname').value = f.name; } });
+$('fname').onchange = onForm(f => { if (!f.name.trim()) { f.name = T('Fault ') + f.id; $('fname').value = f.name; } });
 $('fmode').onchange = onForm(f => {
   const m = $('fmode').value === 'xy' || traces.length < 2 ? 'xy' : 'bh';
   if (m === 'xy' && f.mode === 'bh') {
@@ -1508,16 +1605,16 @@ $('fimp').onclick = () => $('ffile').click();
 $('ffile').onchange = e => {
   const file = e.target.files && e.target.files[0]; e.target.value = '';       // the same file can be chosen again
   if (!file) return;
-  if (file.size > 2e6) { alert('The file is too large for a list of faults (more than 2 MB).'); return; }
+  if (file.size > 2e6) { alert(T('The file is too large for a list of faults (more than 2 MB).')); return; }
   const rd = new FileReader();
-  rd.onerror = () => alert('The file could not be read.');
+  rd.onerror = () => alert(T('The file could not be read.'));
   rd.onload = () => {
     let list = null;
     try { const d = JSON.parse(String(rd.result)); list = Array.isArray(d) ? d : (d && d.faults); } catch (err) { list = null; }
-    if (!Array.isArray(list)) { alert('This is not a file of faults (expected the output of \u201cExport faults\u201d).'); return; }
+    if (!Array.isArray(list)) { alert(T('This is not a file of faults (expected the output of \u201cExport faults\u201d).')); return; }
     const room = Math.max(0, 200 - faults.length), take = list.filter(r => r && typeof r === 'object').slice(0, room);
     take.forEach(r => addFault(r));                                           // addFault checks every value (normFault)
-    if (take.length < list.length) alert('Imported ' + take.length + ' of ' + list.length + ' faults (at most 200 faults, others were skipped).');
+    if (take.length < list.length) alert(T('Imported ') + take.length + T(' of ') + list.length + T(' faults (at most 200 faults, others were skipped).'));
   };
   rd.readAsText(file);
 };
@@ -1541,6 +1638,12 @@ function pct(id, vid, v) { $(id).value = Math.round(v * 100); $(vid).textContent
 $('shade').value = st.smooth ? '1' : '0'; $('shade').onchange = e => { st.smooth = e.target.value === '1'; dirty(); };
 pct('spec', 'specv', st.spec); $('spec').oninput = e => { st.spec = parseInt(e.target.value) / 100; pct('spec', 'specv', st.spec); dirty(); };
 pct('dsh', 'dshv', st.depth); $('dsh').oninput = e => { st.depth = parseInt(e.target.value) / 100; pct('dsh', 'dshv', st.depth); dirty(); };
+$('ssao').checked = st.ssao; pct('ssaos', 'ssaosv', st.ssaoS); $('ssaor').value = 100; $('ssaorv').textContent = '1.0x';
+function ssaoRows() { $('ssaorow').style.display = $('ssaorrow').style.display = st.ssao ? '' : 'none'; }
+ssaoRows();
+$('ssao').onchange = e => { st.ssao = e.target.checked; ssaoRows(); dirty(); };
+$('ssaos').oninput = e => { st.ssaoS = parseInt(e.target.value) / 100; pct('ssaos', 'ssaosv', st.ssaoS); dirty(); };
+$('ssaor').oninput = e => { st.ssaoR = parseInt(e.target.value) / 100; $('ssaorv').textContent = st.ssaoR.toFixed(1) + 'x'; dirty(); };
 pct('texp', 'texpv', st.patStr); $('texp').oninput = e => { st.patStr = parseInt(e.target.value) / 100; pct('texp', 'texpv', st.patStr); dirty(); };
 $('texf').value = st.soft ? '1' : '0'; $('texf').onchange = e => { st.soft = e.target.value === '1'; dirty(); };
 if (!(S.tex || []).length) { $('texprow').style.display = 'none'; $('texfrow').style.display = 'none'; }
@@ -1694,11 +1797,11 @@ function refreshViews() {
     row.onclick = () => { vSel = v.id; $('vname').value = v.name; commitView(); const s0 = Object.assign({}, v, {fov: cam.fov}); moveTo(s0, true); lastCommit = s0; refreshViews(); };
     box.appendChild(row);
   });
-  if (!views.length) { const h = document.createElement('div'); h.className = 'hint'; h.style.padding = '2px 6px'; h.textContent = 'No saved views yet.'; box.appendChild(h); }
+  if (!views.length) { const h = document.createElement('div'); h.className = 'hint'; h.style.padding = '2px 6px'; h.textContent = T('No saved views yet.'); box.appendChild(h); }
   ['vupd', 'vren', 'vdel'].forEach(id => { $(id).disabled = vSel === null; });
 }
 $('vsave').onclick = () => {
-  if (views.length >= 100) { alert('At most 100 views can be saved.'); return; }
+  if (views.length >= 100) { alert(T('At most 100 views can be saved.')); return; }
   const v = viewRec(camState(), $('vname').value.trim() || 'View ' + (vSeq + 1)); if (!v) return;
   views.push(v); vSel = v.id; $('vname').value = v.name; saveViews(); refreshViews();
 };
@@ -1715,15 +1818,15 @@ $('vexp').onclick = () => {
 $('vimp').onclick = () => $('vfile').click();
 $('vfile').onchange = e => {
   const file = e.target.files && e.target.files[0]; e.target.value = ''; if (!file) return;
-  if (file.size > 2e6) { alert('The file is too large for a list of views (more than 2 MB).'); return; }
+  if (file.size > 2e6) { alert(T('The file is too large for a list of views (more than 2 MB).')); return; }
   const rd = new FileReader();
-  rd.onerror = () => alert('The file could not be read.');
+  rd.onerror = () => alert(T('The file could not be read.'));
   rd.onload = () => {
     let list = null;
     try { const d = JSON.parse(String(rd.result)); list = Array.isArray(d) ? d : (d && d.views); } catch (err) { list = null; }
-    if (!Array.isArray(list)) { alert('This is not a file of views (expected the output of “Export views”).'); return; }
+    if (!Array.isArray(list)) { alert(T('This is not a file of views (expected the output of “Export views”).')); return; }
     let n = 0; list.forEach(r => { if (views.length < 100) { const v = viewRec(r); if (v) { views.push(v); n++; } } });
-    if (n < list.length) alert('Imported ' + n + ' of ' + list.length + ' views (invalid ones and those over 100 were skipped).');
+    if (n < list.length) alert(T('Imported ') + n + T(' of ') + list.length + T(' views (invalid ones and those over 100 were skipped).'));
     saveViews(); refreshViews();
   };
   rd.readAsText(file);
@@ -1751,7 +1854,7 @@ function updateLegend() {
   legSig = sig;
   const el = $('legend'); el.textContent = '';
   if (!items.length) return;
-  const t = document.createElement('div'); t.className = 'ttl'; t.textContent = 'Legend'; el.appendChild(t);
+  const t = document.createElement('div'); t.className = 'ttl'; t.textContent = T('Legend'); el.appendChild(t);
   items.forEach(([l, c]) => {
     const r = document.createElement('div'); r.className = 'lg';
     const sw = document.createElement('span'); sw.className = 'sw'; sw.style.background = c;

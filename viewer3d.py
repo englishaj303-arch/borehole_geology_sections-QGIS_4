@@ -589,6 +589,8 @@ VIEWER_DEFAULTS = {          # start values of the viewer's own controls: key ->
     "nav_sensitivity": ("float", (0.2, 3.0)),
     "invert_y": ("bool", None),
     "label_size": ("choice", ("off", "small", "medium", "large")),
+    "ssao": ("bool", None),
+    "ssao_strength": ("float", (0.0, 1.0)),
 }
 
 
@@ -612,8 +614,17 @@ def clean_defaults(defaults):
     return out
 
 
+def clean_i18n(bundle):
+    """The texts of the viewer in another language ({english: translated}); only short text pairs are kept."""
+    out = {}
+    for k, val in (bundle or {}).items():
+        if isinstance(k, str) and isinstance(val, str) and len(k) <= 1000 and len(val) <= 1000:
+            out[k] = val
+    return out
+
+
 def build_scene(models, colors, boreholes=None, title="3D model", edges=True,
-                progress=None, textures=None, defaults=None, smooth=True):
+                progress=None, textures=None, defaults=None, smooth=True, i18n=None, hidden=None):
     """models: [(group name, [(faces, litho)])] with faces = rings of (x, y, z) map coordinates.
     colors: litho -> QColor / '#rrggbb'.  boreholes: core.Borehole objects (traces + labels).
     textures: {litho: (pattern code, PNG bytes of a square tile - black pattern on a transparent
@@ -723,6 +734,8 @@ def build_scene(models, colors, boreholes=None, title="3D model", edges=True,
                        f"{MAX_EDGE_FACES:,})." + (" Only the outlines of the units are drawn."
                                                   if edge_mode == "unit" else " The edges are off.")),
         "defaults": clean_defaults(defaults),
+        "i18n": clean_i18n(i18n),
+        "hidden": [str(h) for h in (hidden or [])][:5000],
         "zmin": zmin, "zmax": zmax,
     }
     return sc
@@ -793,7 +806,7 @@ def _viewer_dir():
     directory (mode 0700), which only the user (and administrators) can read.
     When that private folder cannot be made or verified, ViewerDirError is raised: the shared
     temp directory is NOT used as a fallback."""
-    d = tempfile.gettempdir()
+    d = tempfile.gettempdir()      # nosec B108 - used only when it is private (_temp_dir_is_private)
     if _temp_dir_is_private():
         return d
     sub = os.path.join(os.path.expanduser("~"), ".borehole_sections_tmp")
@@ -839,7 +852,7 @@ def _temp_dir_is_private():
     C:\\Temp is not private)."""
     if hasattr(os, "getuid"):
         try:
-            st = os.stat(tempfile.gettempdir())
+            st = os.stat(tempfile.gettempdir())      # nosec B108 - its owner and mode are checked
         except OSError:
             return False
         return stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o077
@@ -867,7 +880,7 @@ def _remove_old_files(max_age=2 * 3600):
         dirs.append(_viewer_dir())
     except ViewerDirError as e:
         _log.debug("old viewer files are not removed from the private directory: %s", e)
-    shared = tempfile.gettempdir()             # files of the versions that wrote there (own files only)
+    shared = tempfile.gettempdir()             # nosec B108 - files of the versions that wrote there (own files only)
     if hasattr(os, "getuid") and not any(_same_dir(shared, x) for x in dirs):
         dirs.append(shared)                    # POSIX only: the owner of every file is checked
     for d in dirs:

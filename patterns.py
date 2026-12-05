@@ -67,7 +67,7 @@ NAMES = {
     "727": "Igneous rock (7th option)", "728": "Igneous rock (8th option)",
     "729": "Porphyritic rock (1st option)", "730": "Porphyritic rock (2nd option)",
     "731": "Vitrophyre", "732": "Quartz", "733": "Ore",
-    # not in the FGDC standard - drawn for this plugin (make_soil_dirt_tiles.py, kept outside the package)
+    # not in the FGDC standard - drawn for this plugin (the tiles 901 and 902 were made once and are kept as PNG files)
     "901": "Soil / humus (organic squiggles, plant ticks)",
     "902": "Dirt / surface layer (dashes, dots, arcs, grass ticks)",
     # supplied with the plugin by its author (not FGDC)
@@ -179,7 +179,7 @@ def tile_pixmap(code, scale=0.45, oversample=OVERSAMPLE, light=False):
                               Qt.TransformationMode.SmoothTransformation)
             if len(_cache) >= _CACHE_MAX:                 # a zoom slider makes many scales
                 _cache.pop(next(iter(_cache)))
-            boosted = _boost_lines(small)
+            boosted = boost_lines(small)
             if light:                                    # the files are black: only this one is made
                 boosted = _recolor(boosted, LIGHT_LINE)
             _cache[key] = boosted
@@ -248,7 +248,7 @@ def _recolor(pm, rgb):
     return out
 
 
-def _boost_lines(pm):
+def boost_lines(pm):
     """The 1-2 px lines of the tiles are averaged with the transparent background when the tile
     is reduced 4x or more and fade away; adding the pixmap to itself (opacity LINE_BOOST)
     raises the alpha of the pale pixels by 60 % (black stays black, full alpha stays full)."""
@@ -313,3 +313,6 @@ def _make_icon(code, size):
     finally:
         p.end()
     return QIcon(out)
+
+
+_boost_lines = boost_lines          # the old name (kept for code and tests that use it)

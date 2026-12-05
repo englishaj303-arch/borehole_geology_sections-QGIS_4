@@ -33,7 +33,7 @@ def pattern_tiles(codes, size=256):
             Qt.TransformationMode.SmoothTransformation)
         # the thin lines of the 1200 dpi tiles get faint when shrunk (and again by the mipmaps of
         # the viewer): the same extra opacity as in the 2D sections keeps them as visible
-        img = patterns._boost_lines(QPixmap.fromImage(img)).toImage()
+        img = patterns.boost_lines(QPixmap.fromImage(img)).toImage()
         ba = QByteArray()
         buf = QBuffer(ba)
         buf.open(QIODevice.OpenModeFlag.WriteOnly)

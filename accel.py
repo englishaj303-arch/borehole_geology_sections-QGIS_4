@@ -28,7 +28,7 @@ def numpy_module():
         try:
             import numpy
             _STATE["np"] = numpy
-        except Exception:                  # not installed / broken: pure Python, no complaint
+        except (ImportError, OSError, RuntimeError):      # not installed / broken: pure Python, no complaint
             _STATE["np"] = None
     return _STATE["np"]
 

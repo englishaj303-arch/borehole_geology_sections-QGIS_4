@@ -1222,13 +1222,13 @@ def _join_nodes(v3, out):
         groups = _match_runs(lists)
         for runs in groups:
             have = [r for r in runs if r]
-            mid = sum((r[0] + r[1]) / 2.0 for r in have) / len(have)
+            z_mid = sum((r[0] + r[1]) / 2.0 for r in have) / len(have)
             tb = []
             for r, v in zip(runs, v3):
                 if r:
                     tb.append(r)
                     continue
-                z0 = _tip_level(v, mid)          # pinch-out of the missing layer at this node
+                z0 = _tip_level(v, z_mid)          # pinch-out of the missing layer at this node
                 tb.append((z0, z0))
             if all(r[0] - r[1] < 1e-6 for r in tb):
                 continue
@@ -1540,3 +1540,37 @@ def network_solids(bhs, edges, make_geo, width=1.0, step=5.0, dz=2.0, dem=None,
         raise ValueError("The model would contain too many objects - shorten the maximum "
                          "panel length or select fewer boreholes.")
     return solids, volume
+
+
+LARGE_MODEL_BODIES = 30000         # an estimate above this is shown to the user before the model is made
+
+
+def estimate_full_model(boreholes, cell=0.0, smooth=True, extent="hull", margin=0.1):
+    """A quick estimate of the size of the full model BEFORE it is made (no interpolation is run).
+
+    Returns {"nx", "ny", "cell", "columns", "bodies", "limit_bodies", "too_large", "large"}: the mesh, the
+    number of columns (nodes / cells) and the rough number of bodies (columns x the mean number of layers of
+    a borehole; a hull covers about half of its bounding rectangle).  `too_large` = the model code would
+    refuse it; `large` = it will take a long time and the user should confirm."""
+    bhs = drop_coincident([b for b in boreholes if b.layers])
+    if len(bhs) < 2:
+        return None
+    xs = [b.x for b in bhs] + [b.point_at(b.depth)[0] for b in bhs]
+    ys = [b.y for b in bhs] + [b.point_at(b.depth)[1] for b in bhs]
+    ext = max(max(xs) - min(xs), max(ys) - min(ys), 1.0)
+    cell = cell if cell > 0 else max(ext / 25.0, 1.0)
+    pad = margin * ext
+    nx = int(math.ceil((max(xs) - min(xs) + 2 * pad) / cell))
+    ny = int(math.ceil((max(ys) - min(ys) + 2 * pad) / cell))
+    columns = nx * ny
+    share = 0.5 if (smooth and extent == "hull") else 1.0
+    layers = sum(len(core.clean_layers(b.layers)) for b in bhs) / len(bhs)
+    bodies = int(columns * share * max(layers, 1.0))
+    if smooth:
+        limit = MAX_SMOOTH_CELLS
+        too_large = columns * share > limit
+    else:
+        limit = 80000
+        too_large = columns > 40000 or bodies > limit
+    return {"nx": nx, "ny": ny, "cell": cell, "columns": columns, "bodies": bodies, "limit_bodies": limit,
+            "too_large": too_large, "large": bodies > LARGE_MODEL_BODIES}

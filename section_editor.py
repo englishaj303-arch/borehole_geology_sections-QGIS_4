@@ -24,11 +24,13 @@ from qgis.PyQt.QtCore import QPointF
 from qgis.PyQt.QtWidgets import (
     QAbstractButton, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QDoubleSpinBox, QFileDialog, QFormLayout, QGraphicsPathItem, QGraphicsView, QGridLayout,
-    QGroupBox, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSizePolicy, QToolButton,
+    QGroupBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QToolButton,
     QVBoxLayout,
 )
 
 from . import core
+from .i18n import tr
+from .qt_i18n import MessageBox as QMessageBox
 from . import edits as _edits
 
 HINTS = {
@@ -144,7 +146,9 @@ class SectionEditor(QGroupBox):
 
         for seq, fn in (("Ctrl+Z", self._on_undo), ("Ctrl+Y", self._on_redo),
                         ("Ctrl+Shift+Z", self._on_redo), ("Delete", self._on_delete)):
-            QShortcut(QKeySequence(seq), viewer).activated.connect(fn)
+            sc = QShortcut(QKeySequence(seq), viewer)
+            sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)   # not the shortcuts of QGIS behind
+            sc.activated.connect(fn)
         self._refresh()
 
     # ------------------------------------------------------------ helpers
@@ -163,7 +167,7 @@ class SectionEditor(QGroupBox):
         return self.drag is not None
 
     def _say(self, text):
-        self.lbl_status.setText(text)
+        self.lbl_status.setText(tr(text))
 
     def _scale(self):
         return max(self.viewer.view.transform().m11(), 1e-6)
@@ -614,7 +618,7 @@ class SectionEditor(QGroupBox):
 
     # --- Lens (suppress / restore / delete)
     def _press_lens(self, p):
-        poly, meta = self._poly_at(p)
+        _poly, meta = self._poly_at(p)
         key = None
         if meta is not None and meta.get("kind") == "manual":
             new = self.state.copy()
