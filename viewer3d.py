@@ -18,11 +18,20 @@ import time
 from array import array
 from collections import Counter
 
+from . import accel
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE = os.path.join(HERE, "viewer3d.html")
 PLACEHOLDER = "/*SCENE_JSON*/null"
 _log = logging.getLogger(__name__)
-MAX_EDGE_FACES = 400000          # above this number of faces the edge lines are not exported
+MAX_EDGE_FACES = 400000          # above this number of faces the mesh wireframe is not exported ...
+MAX_UNIT_FACES = 1500000         # ... and above this one not even the outlines of the units (just the surfaces)
+SMOOTH_ANGLE = 45.0              # degrees: faces that meet at a larger angle keep a sharp edge (no smoothing across)
+CREASE_ANGLE = 30.0              # degrees: an edge between faces that bend more than this is a unit outline
+_COS_SMOOTH = math.cos(math.radians(SMOOTH_ANGLE))
+_COS_CREASE = math.cos(math.radians(CREASE_ANGLE))
+MAX_SECTION_LINE_POINTS = 200     # a section line sent by the viewer has at most this many points
+_COS_SAME = math.cos(math.radians(3.0))      # smoothing that changes no normal by more than this is not exported
 
 
 # ------------------------------------------------------------ triangulation
@@ -246,6 +255,146 @@ def merge_tolerance(max_abs):
     return max(MERGE_TOL_MIN, 2.0 * m * _F32_REL)
 
 
+def _quantize(sx, sy, sz):
+    """Unit vector -> three integers -127..127 with a canonical sign (the shader turns the normal to the viewer,
+    so n and -n are the same: they must not split a vertex in two)."""
+    q = [int(round(sx * 127)), int(round(sy * 127)), int(round(sz * 127))]
+    if q[2] < 0 or (q[2] == 0 and (q[1] < 0 or (q[1] == 0 and q[0] < 0))):
+        q = [-c for c in q]
+    return q
+
+
+def _smooth_py(pos, tri):
+    """Reference (pure Python) of smooth_normals: per vertex AND triangle the area-weighted mean of the
+    normals of the triangles around the vertex that bend by less than SMOOTH_ANGLE from that triangle."""
+    nt = len(tri) // 3
+    cr, un = [], []
+    for t in range(nt):
+        a, b, c = 3 * tri[3 * t], 3 * tri[3 * t + 1], 3 * tri[3 * t + 2]
+        ux, uy, uz = pos[b] - pos[a], pos[b + 1] - pos[a + 1], pos[b + 2] - pos[a + 2]
+        vx, vy, vz = pos[c] - pos[a], pos[c + 1] - pos[a + 1], pos[c + 2] - pos[a + 2]
+        x, y, z = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+        ln = math.sqrt(x * x + y * y + z * z)
+        cr.append((x, y, z))
+        un.append((x / ln, y / ln, z / ln) if ln > 0 else None)
+    around = {}
+    for t in range(nt):
+        for j in range(3):
+            around.setdefault(tri[3 * t + j], []).append(t)
+    corner = [None] * (3 * nt)                  # canonical integer normal of every corner (None: degenerate)
+    flat = True
+    for t in range(nt):
+        n0 = un[t]
+        for j in range(3):
+            if n0 is None:
+                continue
+            sx = sy = sz = 0.0
+            for u in around[tri[3 * t + j]]:
+                n1 = un[u]
+                if n1 is None:
+                    continue
+                d = n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2]
+                if abs(d) > _COS_SMOOTH:
+                    w = 1.0 if d > 0 else -1.0
+                    sx, sy, sz = sx + w * cr[u][0], sy + w * cr[u][1], sz + w * cr[u][2]
+            ln = math.sqrt(sx * sx + sy * sy + sz * sz)
+            if ln <= 0:
+                continue
+            sx, sy, sz = sx / ln, sy / ln, sz / ln
+            if abs(sx * n0[0] + sy * n0[1] + sz * n0[2]) < _COS_SAME:
+                flat = False
+            corner[3 * t + j] = tuple(_quantize(sx, sy, sz))
+    return corner, flat
+
+
+def _split_py(pos, tri, corner):
+    """Positions / triangles with the vertices split by (vertex, normal); the first copy keeps the old index
+    (the edge lines refer to it)."""
+    pos2, tri2, nrm = array("f", pos), array("I", tri), array("b", [0]) * len(pos)
+    assigned, used = {}, set()
+    for k, v in enumerate(tri):
+        q = corner[k] or (0, 0, 0)
+        idx = assigned.get((v, q))
+        if idx is None:
+            if v not in used:
+                idx = v
+                used.add(v)
+            else:
+                idx = len(pos2) // 3
+                pos2.extend(pos[3 * v:3 * v + 3])
+                nrm.extend((0, 0, 0))
+            assigned[(v, q)] = idx
+            nrm[3 * idx], nrm[3 * idx + 1], nrm[3 * idx + 2] = q
+        tri2[k] = idx
+    return pos2, tri2, nrm
+
+
+def _smooth_np(np, pos, tri):
+    P = np.frombuffer(pos, dtype=np.float32).reshape(-1, 3).astype(np.float64)
+    T = np.frombuffer(tri, dtype=np.uint32).reshape(-1, 3).astype(np.int64)
+    nt, nv0 = len(T), len(P)
+    cr = np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]])
+    ln = np.linalg.norm(cr, axis=1)
+    good = ln > 0
+    un = np.zeros_like(cr)
+    un[good] = cr[good] / ln[good][:, None]
+    cv, ct = T.reshape(-1), np.repeat(np.arange(nt), 3)
+    order = np.argsort(cv, kind="stable")
+    sv, st = cv[order], ct[order]
+    starts = np.flatnonzero(np.r_[True, sv[1:] != sv[:-1]])
+    counts = np.diff(np.r_[starts, len(sv)])
+    sm = np.zeros((3 * nt, 3))
+    for d in np.unique(counts):                 # the vertices that have d triangles are done together
+        sel = np.flatnonzero(counts == d)
+        batch = max(1, 2_000_000 // int(d * d))
+        for b0 in range(0, len(sel), batch):
+            rows = starts[sel[b0:b0 + batch]][:, None] + np.arange(d)[None, :]
+            tids, cidx = st[rows], order[rows]
+            N, C = un[tids], cr[tids]
+            D = np.einsum("ijk,ilk->ijl", N, N)
+            w = np.where(np.abs(D) > _COS_SMOOTH, np.sign(D), 0.0)
+            S = np.einsum("ijl,ilk->ijk", w, C)
+            L = np.linalg.norm(S, axis=2)
+            sm[cidx] = np.where(L[..., None] > 0, S / np.where(L > 0, L, 1.0)[..., None], 0.0)
+    live = good[ct] & (np.abs(sm).sum(axis=1) > 0)
+    if not live.any() or np.abs((sm * un[ct]).sum(axis=1))[live].min() >= _COS_SAME:
+        return None                              # the normals would be the flat ones: nothing to export
+    q = np.rint(sm * 127).astype(np.int64)
+    flip = (q[:, 2] < 0) | ((q[:, 2] == 0) & ((q[:, 1] < 0) | ((q[:, 1] == 0) & (q[:, 0] < 0))))
+    q[flip] *= -1
+    keys = (cv << 24) | ((q[:, 0] + 128) << 16) | ((q[:, 1] + 128) << 8) | (q[:, 2] + 128)
+    uniq, inv = np.unique(keys, return_inverse=True)
+    vk = uniq >> 24
+    first = np.r_[True, vk[1:] != vk[:-1]]
+    new_index = np.where(first, vk, nv0 + np.cumsum(~first) - 1)
+    pos2 = np.concatenate([P.astype(np.float32), P[vk[~first]].astype(np.float32)])
+    nrm = np.zeros((nv0 + int((~first).sum()), 3), dtype=np.int8)
+    nrm[new_index] = np.stack([((uniq >> 16) & 255) - 128, ((uniq >> 8) & 255) - 128, (uniq & 255) - 128], axis=1)
+    out_pos, out_tri, out_nrm = array("f"), array("I"), array("b")
+    out_pos.frombytes(pos2.tobytes())
+    out_tri.frombytes(new_index[inv.reshape(-1)].astype(np.uint32).tobytes())
+    out_nrm.frombytes(nrm.tobytes())
+    return out_pos, out_tri, out_nrm
+
+
+def smooth_normals(pos, tri):
+    """Smoothed normals of a triangle mesh (pos = float array x, y, z, tri = vertex indices), or None when the
+    mesh has nothing to smooth (blocks: every corner is a sharp one).  Returns (positions, triangles, normals):
+    a vertex shared by faces that bend by more than SMOOTH_ANGLE is split into copies (the first copy keeps the
+    old index), so the edges of blocks and of faults stay sharp while curved surfaces are smooth.  The normals
+    are 3 signed bytes per vertex (-127..127 = -1..1).  NumPy is used when it is there (the same result)."""
+    np = accel.numpy_module()
+    if np is not None:
+        try:
+            return _smooth_np(np, pos, tri)
+        except Exception as e:
+            accel.note_fallback("smooth normals", e)
+    corner, flat = _smooth_py(pos, tri)
+    if flat:
+        return None
+    return _split_py(pos, tri, corner)
+
+
 class _Mesh:
     def __init__(self, tol=MERGE_TOL_MIN):
         self.tol = float(tol) if tol and tol > 0 else MERGE_TOL_MIN
@@ -296,21 +445,23 @@ class _Mesh:
             self.faces.append(tuple(ring))
             self.owner.append(self.body)
 
-    def _quad_vs_triangles(self, count):
+    def _quad_vs_triangles(self, count, keys=None):
         """Indices of faces forming a wall between two blocks of the same lithology where one
         block has the wall as ONE quadrilateral and the neighbouring (pinching-out) block as
         TWO triangles (either diagonal): such a wall is inside the solid and is dropped too."""
+        if keys is None:
+            keys = [tuple(sorted(f)) for f in self.faces]
         tri_at = {}
         for i, f in enumerate(self.faces):
             if len(f) == 3:
-                key = tuple(sorted(f))
+                key = keys[i]
                 if count[key] == 1:
                     tri_at[key] = i
         drop = set()
         if not tri_at:
             return drop
         for i, f in enumerate(self.faces):
-            if len(f) != 4 or len(set(f)) != 4 or count[tuple(sorted(f))] != 1:
+            if len(f) != 4 or len(set(f)) != 4 or count[keys[i]] != 1:
                 continue
             a, b, c, d = f
             for t1, t2 in (((a, b, c), (a, c, d)), ((a, b, d), (b, c, d))):   # the two diagonals
@@ -321,14 +472,18 @@ class _Mesh:
                     break
         return drop
 
-    def finish(self, edges):
+    def finish(self, edges, smooth=False):
         """Drop faces that appear twice (the wall between two blocks of the same lithology),
-        triangulate, return (positions, triangles, edges) as arrays."""
-        count = Counter(tuple(sorted(f)) for f in self.faces)
-        drop = self._quad_vs_triangles(count)
+        triangulate, return (positions, triangles, edges, unit outlines, normals) as arrays.
+        edges: True = every edge of the faces (wireframe) and the unit outlines, "unit" = only the unit
+        outlines, False = none.  smooth: also the smoothed normals (None when they would not differ from the
+        flat ones); the positions and triangles then have the vertices split where the normals differ."""
+        keys = [tuple(sorted(f)) for f in self.faces]          # sorted once, used by every step below
+        count = Counter(keys)
+        drop = self._quad_vs_triangles(count, keys)
         owners = {}                              # face key -> the bodies it comes from
-        for f, o in zip(self.faces, self.owner):
-            owners.setdefault(tuple(sorted(f)), set()).add(o)
+        for key, o in zip(keys, self.owner):
+            owners.setdefault(key, set()).add(o)
         # faces met an even number of times are walls between two blocks (inside the solid) and
         # go all; an odd number (3 coplanar faces at a hole bridge: 2 inner + 1 outer) leaves ONE.
         # Twin faces of ONE body are no inner wall: they are the front and the back of a panel
@@ -338,7 +493,7 @@ class _Mesh:
         for i, f in enumerate(self.faces):
             if i in drop:
                 continue
-            key = tuple(sorted(f))
+            key = keys[i]
             single_body = len(owners[key]) == 1
             if len(f) in (3, 4):
                 if (count[key] % 2 == 0 and not single_body) or key in once:
@@ -355,19 +510,49 @@ class _Mesh:
         for f in kept:
             for t in triangulate_face(f, self.verts):
                 tri.extend(t)
-        lines = array("I")
+        lines, outline = array("I"), array("I")
         if edges:
-            seen = set()
-            for f in kept:
-                m = len(f)
-                for k in range(m):
-                    a, b = f[k], f[(k + 1) % m]
-                    e = (a, b) if a < b else (b, a)
-                    if e not in seen:
-                        seen.add(e)
-                        lines.extend(e)
+            self._edges(kept, edges is True, lines, outline)
         pos = array("f", self.verts)
-        return pos, tri, lines
+        nrm = None
+        if smooth and len(tri):
+            res = smooth_normals(pos, tri)
+            if res is not None:
+                pos, tri, nrm = res
+        return pos, tri, lines, outline, nrm
+
+    def _edges(self, kept, wire, lines, outline):
+        """lines <- every edge of the faces once (when wire); outline <- the edges that bound a unit: an edge of
+        one face only, or one between faces that bend by more than CREASE_ANGLE (a wireframe shows the
+        division of the faces as well, which hides the units)."""
+        verts = self.verts
+        first, seen, unit = {}, set(), set()
+        for f in kept:
+            m = len(f)
+            nx, ny, nz = _newell([(verts[3 * i], verts[3 * i + 1], verts[3 * i + 2]) for i in f])
+            ln = math.sqrt(nx * nx + ny * ny + nz * nz)
+            nv = (nx / ln, ny / ln, nz / ln) if ln > 0 else None
+            for k in range(m):
+                a, b = f[k], f[(k + 1) % m]
+                e = (a, b) if a < b else (b, a)
+                if e not in seen:
+                    seen.add(e)
+                    first[e] = nv
+                    if wire:
+                        lines.extend(e)
+                    continue
+                n0 = first[e]
+                if n0 is None or nv is None or abs(n0[0] * nv[0] + n0[1] * nv[1] + n0[2] * nv[2]) < _COS_CREASE:
+                    unit.add(e)
+        counts = Counter()
+        for f in kept:                                  # edges of ONE face are the border of the surface
+            m = len(f)
+            for k in range(m):
+                a, b = f[k], f[(k + 1) % m]
+                counts[(a, b) if a < b else (b, a)] += 1
+        for e in seen:
+            if counts[e] == 1 or e in unit:
+                outline.extend(e)
 
 
 def _b64(arr):
@@ -393,12 +578,74 @@ def _hex(c):
     return h[:7].lower()                     # #rrggbb only: the page parses 6 digits (no alpha)
 
 
+VIEWER_DEFAULTS = {          # start values of the viewer's own controls: key -> (kind, allowed values / limits)
+    "bg_theme": ("choice", ("light_grey", "white", "dark")),
+    "ortho": ("bool", None),
+    "z_scale": ("float", (0.0, 30.0)),                # 0 = automatic
+    "shading": ("choice", ("smooth", "flat")),
+    "specular": ("float", (0.0, 1.0)),
+    "depth_shade": ("float", (0.0, 1.0)),
+    "pattern_strength": ("float", (0.0, 1.0)),
+    "pattern_fill": ("choice", ("normal", "soft")),
+    "nav_sensitivity": ("float", (0.2, 3.0)),
+    "invert_y": ("bool", None),
+    "label_size": ("choice", ("off", "small", "medium", "large")),
+    "ssao": ("bool", None),
+    "ssao_strength": ("float", (0.0, 1.0)),
+}
+
+
+def clean_defaults(defaults):
+    """The start values for the viewer (SCENE.defaults) with every value checked: an unknown key, a value of
+    the wrong kind or out of the limits is dropped (the viewer then uses its own default).  The values come
+    from the settings of the plugin, so they are never trusted."""
+    out = {}
+    for key, value in (defaults or {}).items():
+        spec = VIEWER_DEFAULTS.get(key)
+        if spec is None:
+            continue
+        kind, rule = spec
+        if kind == "bool" and isinstance(value, bool):
+            out[key] = value
+        elif kind == "choice" and value in rule:
+            out[key] = value
+        elif kind == "float" and isinstance(value, (int, float)) and not isinstance(value, bool) \
+                and math.isfinite(value) and rule[0] <= value <= rule[1]:
+            out[key] = float(value)
+    return out
+
+
+def clean_i18n(bundle):
+    """The texts of the viewer in another language ({english: translated}); only short text pairs are kept."""
+    out = {}
+    for k, val in (bundle or {}).items():
+        if isinstance(k, str) and isinstance(val, str) and len(k) <= 1000 and len(val) <= 1000:
+            out[k] = val
+    return out
+
+
+def _edges_note(edge_mode, edges, nfaces, bundle):
+    """The note under the viewer when the wireframe was left out (translated with the viewer's bundle)."""
+    if edge_mode is True or not edges:
+        return ""
+    bundle = bundle or {}
+
+    def t(text):
+        return bundle.get(text, text)
+    head = t("The wireframe was not exported: the model has {} faces (the limit is {}).").format(
+        f"{nfaces:,}", f"{MAX_EDGE_FACES:,}")
+    tail = t("Only the outlines of the units are drawn.") if edge_mode == "unit" else t("The edges are off.")
+    return f"{head} {tail}"
+
+
 def build_scene(models, colors, boreholes=None, title="3D model", edges=True,
-                progress=None, textures=None):
+                progress=None, textures=None, defaults=None, smooth=True, i18n=None, hidden=None):
     """models: [(group name, [(faces, litho)])] with faces = rings of (x, y, z) map coordinates.
     colors: litho -> QColor / '#rrggbb'.  boreholes: core.Borehole objects (traces + labels).
     textures: {litho: (pattern code, PNG bytes of a square tile - black pattern on a transparent
     background, aspect = tile width / height)} for the lithology textures of the viewer.
+    defaults: start values of the viewer's controls (see VIEWER_DEFAULTS); smooth: export the smoothed
+    normals of the curved surfaces (Shading: Smooth in the viewer).
     Returns a JSON-able dict."""
     xs0 = ys0 = math.inf
     xs1 = ys1 = -math.inf
@@ -427,7 +674,11 @@ def build_scene(models, colors, boreholes=None, title="3D model", edges=True,
     if not math.isfinite(xs0):
         raise ValueError("The model is empty.")
     ox, oy = round((xs0 + xs1) / 2.0), round((ys0 + ys1) / 2.0)
-    want_edges = bool(edges) and nfaces <= MAX_EDGE_FACES   # edge buffers only when asked for (and not huge)
+    # edge buffers only when asked for; a huge model gets the outlines of its units but no wireframe
+    edge_mode = False
+    if edges:
+        edge_mode = True if nfaces <= MAX_EDGE_FACES else ("unit" if nfaces <= MAX_UNIT_FACES else False)
+    want_edges = bool(edge_mode)
     # vertices are merged within a distance that is not finer than the float32 buffers of WebGL
     tol = merge_tolerance(max(xs1 - ox, ox - xs0, ys1 - oy, oy - ys0, zabs))
 
@@ -448,7 +699,7 @@ def build_scene(models, colors, boreholes=None, title="3D model", edges=True,
                 done += 1
                 if progress and done % 100 == 0:
                     progress(done / total)
-            pos, tri, lines = mesh.finish(want_edges)
+            pos, tri, lines, outline, nrm = mesh.finish(edge_mode, smooth)
             if not len(tri):
                 continue
             zs = pos[2::3]
@@ -457,6 +708,8 @@ def build_scene(models, colors, boreholes=None, title="3D model", edges=True,
             zmax = hi if zmax is None else max(zmax, hi)
             meshes.append({"group": group, "litho": str(lit), "pos": _b64(pos),
                            "tri": _b64(tri), "edge": _b64(lines) if len(lines) else "",
+                           "unit": _b64(outline) if len(outline) else "",
+                           "nrm": _b64(nrm) if nrm is not None else "",
                            "ntri": len(tri) // 3})
     if not meshes:
         raise ValueError("The model has no faces to show.")
@@ -490,6 +743,11 @@ def build_scene(models, colors, boreholes=None, title="3D model", edges=True,
         "boreholes": traces,
         "edges": bool(want_edges),
         "edges_on": bool(want_edges),
+        "edge_kinds": "all" if edge_mode is True else ("unit" if edge_mode == "unit" else ""),
+        "edges_note": _edges_note(edge_mode, edges, nfaces, i18n),
+        "defaults": clean_defaults(defaults),
+        "i18n": clean_i18n(i18n),
+        "hidden": [str(h) for h in (hidden or [])][:5000],
         "zmin": zmin, "zmax": zmax,
     }
     return sc
@@ -505,14 +763,229 @@ def _json_for_html(obj):
             .replace("/*", "\\u002f*").replace("*/", "*\\u002f"))
 
 
-def render_html(scene):
+BRIDGE_PLACEHOLDER = "/*BRIDGE_JSON*/null"
+CSP_NO_CONNECT = "connect-src 'none'"
+
+
+def render_html(scene, bridge=None):
+    """The viewer page with the scene embedded.  bridge = {"port": int, "token": str} of the local HTTP bridge
+    to QGIS (see viewer3d_window.SectionBridge): the page may then send a 2D section to QGIS, and ONLY to
+    http://127.0.0.1:<port> (the Content-Security-Policy of the page is opened for that one address)."""
     with open(TEMPLATE, "r", encoding="utf-8") as fh:
         html = fh.read()
     if PLACEHOLDER not in html:
         raise RuntimeError("viewer3d.html is damaged (scene placeholder missing).")
+    if BRIDGE_PLACEHOLDER not in html or CSP_NO_CONNECT not in html:
+        raise RuntimeError("viewer3d.html is damaged (bridge placeholder missing).")
+    if bridge is not None:
+        port, token = int(bridge["port"]), str(bridge["token"])
+        if not (0 < port < 65536) or not re.fullmatch(r"[A-Za-z0-9_-]{16,100}", token):
+            raise ValueError("Invalid bridge settings.")
+        html = html.replace(CSP_NO_CONNECT, f"connect-src http://127.0.0.1:{port}", 1)
+        html = html.replace(BRIDGE_PLACEHOLDER, _json_for_html({"port": port, "token": token}), 1)
     # "<" only occurs inside JSON strings, where \u003c means the same: no "</script>", "<!--"
     # or "<script" sequence from the data can ever reach the HTML parser
     return html.replace(PLACEHOLDER, _json_for_html(scene), 1)
+
+
+# ------------------------------------------------- 2D section requested in the viewer (0.29.0)
+SECTION_SCHEMA = "borehole_sections.section3d"
+SECTION_VERSION = 1
+SECTION_FILE_SUFFIX = ".section3d.json"
+MAX_SECTION_BYTES = 5 * 1024 * 1024
+_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
+_COORD_LIMIT = 1e8
+
+
+def _num(v, what, lo=-_COORD_LIMIT, hi=_COORD_LIMIT):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not lo <= v <= hi:
+        raise ValueError(f"{what} must be a number between {lo:g} and {hi:g}.")
+    return float(v)
+
+
+def _text(v, what, limit, default=""):
+    if v is None:
+        return default
+    if not isinstance(v, str):
+        raise ValueError(f"{what} must be a text.")
+    return _CTRL_RE.sub(" ", v).strip()[:limit]
+
+
+def _sources(v):
+    """The model group(s) to cut: None (all), a name, or a list of names -> None or a list of names."""
+    if v is None or v == "":
+        return None
+    items = [v] if isinstance(v, str) else v
+    if not isinstance(items, list) or len(items) > 100 or any(not isinstance(i, str) for i in items):
+        raise ValueError("source must be a name of a model, a list of names, or null.")
+    names = [_text(i, "source", 256) for i in items]
+    return [n for n in names if n] or None
+
+
+def _colour(v, what):
+    if not isinstance(v, str) or not _HEX_RE.match(v):
+        raise ValueError(f"{what} must be a colour #rrggbb.")
+    return v[:7].lower()
+
+
+def validate_section_request(obj):
+    """The definition of a 2D section sent by the viewer (JSON) checked and cleaned; ValueError with a clear
+    message when it is not usable.  Nothing in it is trusted: the file / the request comes from outside.
+
+    {"schema": "borehole_sections.section3d", "version": 1, "name": text, "line": [[x, y], ...] (2 - 200 points,
+    coordinates of the working CRS of the model), "buffer": metres (corridor of the boreholes), "source": name(s) of
+    the model group(s) or null (all), "include_faults": bool, "faults": [{"name", "color", "corners": [[x, y, z] x4],
+    "dip", "dip_direction"}], "lithologies": {"colors": {name: "#rrggbb"}, "hidden": [name]},
+    "vertical_scale": 0.5 - 30 or null, "add_line_to_map": bool}"""
+    if not isinstance(obj, dict):
+        raise ValueError("The section definition must be a JSON object.")
+    if obj.get("schema") != SECTION_SCHEMA:
+        raise ValueError("This is not a section definition of the 3D viewer.")
+    ver = obj.get("version")
+    if isinstance(ver, bool) or not isinstance(ver, int) or not 1 <= ver <= SECTION_VERSION:
+        raise ValueError(f"Unsupported version of the section definition: {ver!r}.")
+    line = obj.get("line")
+    if not isinstance(line, list) or not 2 <= len(line) <= MAX_SECTION_LINE_POINTS:
+        raise ValueError(f"The line needs 2 to {MAX_SECTION_LINE_POINTS} points.")
+    pts = []
+    for k, p in enumerate(line):
+        if not isinstance(p, (list, tuple)) or len(p) != 2:
+            raise ValueError(f"Point {k + 1} of the line must be [x, y].")
+        pts.append((_num(p[0], "X"), _num(p[1], "Y")))
+    if sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:])) < 1e-6:
+        raise ValueError("The section line has no length.")
+    buf = obj.get("buffer", 50.0)
+    out = {
+        "name": _text(obj.get("name"), "name", 80) or "3D section",
+        "line": pts,
+        "buffer": _num(buf, "buffer", 0.0, 1e6),
+        "source": _sources(obj.get("source")),
+        "include_faults": obj.get("include_faults", True) is not False,
+        "add_line_to_map": obj.get("add_line_to_map", False) is True,
+    }
+    vs = obj.get("vertical_scale")
+    out["vertical_scale"] = None if vs is None else _num(vs, "vertical_scale", 0.0, 30.0)
+    faults = obj.get("faults")
+    faults = [] if faults is None else faults
+    if not isinstance(faults, list) or len(faults) > 100:
+        raise ValueError("At most 100 faults are accepted.")
+    out["faults"] = []
+    for k, f in enumerate(faults):
+        if not isinstance(f, dict):
+            raise ValueError(f"Fault {k + 1} must be an object.")
+        corners = f.get("corners")
+        if not isinstance(corners, list) or len(corners) != 4 or any(
+                not isinstance(c, (list, tuple)) or len(c) != 3 for c in corners):
+            raise ValueError(f"Fault {k + 1} needs four corners [x, y, z].")
+        out["faults"].append({
+            "name": _text(f.get("name"), "fault name", 60) or f"Fault {k + 1}",
+            "color": _colour(f.get("color", "#d9302c"), "fault colour"),
+            "corners": [(_num(c[0], "X"), _num(c[1], "Y"), _num(c[2], "Z")) for c in corners],
+            "dip": _num(f.get("dip", 60.0), "dip", 0.0, 90.0),
+            "dip_direction": _num(f.get("dip_direction", 0.0), "dip direction", -720.0, 720.0) % 360.0})
+    lit = obj.get("lithologies")
+    lit = {} if lit is None else lit
+    if not isinstance(lit, dict):
+        raise ValueError("lithologies must be an object.")
+    cols, hidden = lit.get("colors", {}), lit.get("hidden", [])
+    if not isinstance(cols, dict) or len(cols) > 5000 or not isinstance(hidden, list) or len(hidden) > 5000:
+        raise ValueError("The lists of lithologies are not valid (at most 5000 items).")
+    out["colors"] = {_text(k, "lithology", 256): _colour(v, "lithology colour") for k, v in cols.items()}
+    out["hidden"] = [_text(h, "lithology", 256) for h in hidden if isinstance(h, str)]
+    return out
+
+
+def load_section_file(path):
+    """Read and check a *.section3d.json file (the fallback of the bridge): a regular file of at most 5 MB, UTF-8,
+    a valid definition.  Raises ValueError / OSError with a message for the user."""
+    st = os.stat(path)
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError("This is not a regular file.")
+    if st.st_size > MAX_SECTION_BYTES:
+        raise ValueError("The section file is too large (more than 5 MB).")
+    with open(path, "rb") as fh:
+        raw = fh.read(MAX_SECTION_BYTES + 1)
+    return parse_section_json(raw)
+
+
+def parse_section_json(raw):
+    """bytes / text of a section definition -> the checked definition (see validate_section_request)."""
+    if len(raw) > MAX_SECTION_BYTES:
+        raise ValueError("The section definition is too large (more than 5 MB).")
+    try:
+        text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw
+        obj = json.loads(text)
+    except (UnicodeDecodeError, ValueError) as e:
+        raise ValueError(f"The section definition is not valid JSON ({e}).") from e
+    return validate_section_request(obj)
+
+
+# ------------------------------------------------- several sections at once (0.29.1)
+SECTIONS_SCHEMA = "borehole_sections.sections3d"
+SECTIONS_FILE_SUFFIX = ".sections3d.json"
+MAX_SECTIONS = 100               # sections in one batch
+MAX_BATCH_BYTES = 8 * 1024 * 1024
+SECTION_OUTPUTS = ("windows", "files")
+
+
+def validate_sections_request(obj):
+    """The batch of sections sent by the viewer (all the checked sections of its list), checked and cleaned.
+
+    {"schema": "borehole_sections.sections3d", "version": 1, "output": "windows" | "files", "ties": bool (mark the
+    crossings of the sections), "sections": [one definition of validate_section_request each, 1 - 100]}.
+    Returns {"output", "ties", "sections": [cleaned definitions with UNIQUE names]}.  A single definition
+    (schema borehole_sections.section3d) is accepted too and gives a batch of one."""
+    if isinstance(obj, dict) and obj.get("schema") == SECTION_SCHEMA:
+        return {"output": "windows", "ties": False, "sections": [validate_section_request(obj)]}
+    if not isinstance(obj, dict) or obj.get("schema") != SECTIONS_SCHEMA:
+        raise ValueError("This is not a list of sections of the 3D viewer.")
+    ver = obj.get("version")
+    if isinstance(ver, bool) or not isinstance(ver, int) or not 1 <= ver <= SECTION_VERSION:
+        raise ValueError(f"Unsupported version of the list of sections: {ver!r}.")
+    output = obj.get("output", "windows")
+    if output not in SECTION_OUTPUTS:
+        raise ValueError("output must be 'windows' or 'files'.")
+    items = obj.get("sections")
+    if not isinstance(items, list) or not 1 <= len(items) <= MAX_SECTIONS:
+        raise ValueError(f"The list needs 1 to {MAX_SECTIONS} sections.")
+    sections, used = [], set()
+    for k, item in enumerate(items):
+        try:
+            sec = validate_section_request(item)
+        except ValueError as e:
+            raise ValueError(f"Section {k + 1}: {e}") from e
+        base, n = sec["name"], 1
+        while sec["name"].lower() in used:                       # the names become file names: keep them different
+            n += 1
+            sec["name"] = f"{base[:70]} ({n})"
+        used.add(sec["name"].lower())
+        sections.append(sec)
+    return {"output": output, "ties": obj.get("ties", True) is not False, "sections": sections}
+
+
+def parse_sections_json(raw):
+    """bytes / text of a list of sections (or of a single section) -> the checked batch."""
+    if len(raw) > MAX_BATCH_BYTES:
+        raise ValueError("The list of sections is too large (more than 8 MB).")
+    try:
+        text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw
+        obj = json.loads(text)
+    except (UnicodeDecodeError, ValueError) as e:
+        raise ValueError(f"The section file is not valid JSON ({e}).") from e
+    return validate_sections_request(obj)
+
+
+def load_sections_file(path):
+    """Read and check a *.sections3d.json (a list) or *.section3d.json (one section) file: a regular file of at most
+    8 MB, UTF-8.  Raises ValueError / OSError with a message for the user."""
+    st = os.stat(path)
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError("This is not a regular file.")
+    if st.st_size > MAX_BATCH_BYTES:
+        raise ValueError("The section file is too large (more than 8 MB).")
+    with open(path, "rb") as fh:
+        raw = fh.read(MAX_BATCH_BYTES + 1)
+    return parse_sections_json(raw)
 
 
 _PREFIX = "borehole_3d_"
@@ -560,7 +1033,7 @@ def _viewer_dir():
     directory (mode 0700), which only the user (and administrators) can read.
     When that private folder cannot be made or verified, ViewerDirError is raised: the shared
     temp directory is NOT used as a fallback."""
-    d = tempfile.gettempdir()
+    d = tempfile.gettempdir()      # nosec B108 - used only when it is private (_temp_dir_is_private)
     if _temp_dir_is_private():
         return d
     sub = os.path.join(os.path.expanduser("~"), ".borehole_sections_tmp")
@@ -606,7 +1079,7 @@ def _temp_dir_is_private():
     C:\\Temp is not private)."""
     if hasattr(os, "getuid"):
         try:
-            st = os.stat(tempfile.gettempdir())
+            st = os.stat(tempfile.gettempdir())      # nosec B108 - its owner and mode are checked
         except OSError:
             return False
         return stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o077
@@ -634,7 +1107,7 @@ def _remove_old_files(max_age=2 * 3600):
         dirs.append(_viewer_dir())
     except ViewerDirError as e:
         _log.debug("old viewer files are not removed from the private directory: %s", e)
-    shared = tempfile.gettempdir()             # files of the versions that wrote there (own files only)
+    shared = tempfile.gettempdir()             # nosec B108 - files of the versions that wrote there (own files only)
     if hasattr(os, "getuid") and not any(_same_dir(shared, x) for x in dirs):
         dirs.append(shared)                    # POSIX only: the owner of every file is checked
     for d in dirs:
@@ -663,11 +1136,12 @@ def _remove_old_files_in(d, max_age):
             _log.debug("old viewer file %s was not removed: %s", p, e)
 
 
-def write_html(scene):
+def write_html(scene, bridge=None):
     """Write the viewer + scene to a NEW temporary file and return its path.  The file has a
     unique, unpredictable name and is readable only by the current user (mode 0600), so no
-    other local user can pre-create it, replace it by a link or read the exported data."""
-    return write_html_text(render_html(scene))
+    other local user can pre-create it, replace it by a link or read the exported data.
+    bridge: see render_html."""
+    return write_html_text(render_html(scene, bridge))
 
 
 def write_html_text(html):

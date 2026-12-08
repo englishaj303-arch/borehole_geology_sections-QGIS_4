@@ -24,11 +24,13 @@ from qgis.PyQt.QtCore import QPointF
 from qgis.PyQt.QtWidgets import (
     QAbstractButton, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QDoubleSpinBox, QFileDialog, QFormLayout, QGraphicsPathItem, QGraphicsView, QGridLayout,
-    QGroupBox, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSizePolicy, QToolButton,
+    QGroupBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QToolButton,
     QVBoxLayout,
 )
 
 from . import core
+from .i18n import tr
+from .qt_i18n import MessageBox as QMessageBox
 from . import edits as _edits
 
 HINTS = {
@@ -56,6 +58,7 @@ class SectionEditor(QGroupBox):
         self.drag = None
         self.sel_link = None
         self._tmp = []                   # temporary graphics (preview, selection) of the scene
+        self._box_cache = {}             # bounding boxes of the polygons for the hit tests (see _boxes)
 
         lay = QVBoxLayout(self)
         row = QGridLayout()                      # 3 + 2 buttons: the panel stays narrow
@@ -143,7 +146,9 @@ class SectionEditor(QGroupBox):
 
         for seq, fn in (("Ctrl+Z", self._on_undo), ("Ctrl+Y", self._on_redo),
                         ("Ctrl+Shift+Z", self._on_redo), ("Delete", self._on_delete)):
-            QShortcut(QKeySequence(seq), viewer).activated.connect(fn)
+            sc = QShortcut(QKeySequence(seq), viewer)
+            sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)   # not the shortcuts of QGIS behind
+            sc.activated.connect(fn)
         self._refresh()
 
     # ------------------------------------------------------------ helpers
@@ -162,7 +167,7 @@ class SectionEditor(QGroupBox):
         return self.drag is not None
 
     def _say(self, text):
-        self.lbl_status.setText(text)
+        self.lbl_status.setText(tr(text))
 
     def _scale(self):
         return max(self.viewer.view.transform().m11(), 1e-6)
@@ -216,6 +221,7 @@ class SectionEditor(QGroupBox):
     # ------------------------------------------------------- scene changes
     def scene_changed(self):
         """The viewer built a new scene: drop the temporary items, redraw the selection."""
+        self._box_cache = {}                 # the boxes belong to the old geometry
         self._tmp = []
         self.drag = None
         self._links_visibility()
@@ -356,9 +362,27 @@ class SectionEditor(QGroupBox):
         self._commit(new, f"{new.count()} edit(s) loaded.")
 
     # -------------------------------------------------------------- hit tests
+    def _boxes(self, key, items, pts_of):
+        """Bounding boxes (minx, miny, maxx, maxy) of the polygons of one list of the scene, made at the first
+        question after the scene changed (scene_changed drops them): a point outside the box is not
+        tested against the polygon, which keeps the mouse move fast in a section with hundreds of polygons."""
+        cache = self._box_cache
+        hit = cache.get(key)
+        if hit is None or hit[0] is not items or len(hit[1]) != len(items):
+            boxes = []
+            for it in items:
+                pts = pts_of(it)
+                xs = [q[0] for q in pts]
+                ys = [q[1] for q in pts]
+                boxes.append((min(xs), min(ys), max(xs), max(ys)) if pts else (1.0, 1.0, 0.0, 0.0))
+            hit = cache[key] = (items, boxes)
+        return hit[1]
+
     def _col_at(self, p):
-        for cl in self.geo.get("col_layers", []):
-            if core.point_in_polygon((p.x(), p.y()), cl["quad"]):
+        x, y = p.x(), p.y()
+        cols = self.geo.get("col_layers", [])
+        for cl, b in zip(cols, self._boxes("cols", cols, lambda c: c["quad"])):
+            if b[0] <= x <= b[2] and b[1] <= y <= b[3] and core.point_in_polygon((x, y), cl["quad"]):
                 return cl
         return None
 
@@ -372,8 +396,10 @@ class SectionEditor(QGroupBox):
 
     def _poly_at(self, p):
         g = self.geo
-        for poly, meta in zip(g.get("polys", []), g.get("meta", [])):
-            if core.point_in_polygon((p.x(), p.y()), poly[0]):
+        x, y = p.x(), p.y()
+        polys = g.get("polys", [])
+        for poly, meta, b in zip(polys, g.get("meta", []), self._boxes("polys", polys, lambda q: q[0])):
+            if b[0] <= x <= b[2] and b[1] <= y <= b[3] and core.point_in_polygon((x, y), poly[0]):
                 return poly, meta
         return None, None
 
@@ -433,8 +459,10 @@ class SectionEditor(QGroupBox):
         for q in pts[1:]:
             path.lineTo(*q)
         d["item"].setPath(path)
-        self._say(f"Boundary {d['la']} / {d['lb']}: {-d['dy'] / self.geo['ky']:+.2f} m "
-                  "(release to apply, right button cancels)")
+        if abs(d["dy"] - d.get("said", 1e30)) >= 1.0 / self._scale() or "said" not in d:
+            d["said"] = d["dy"]              # the status text only when the shift changed by about a pixel
+            self._say(f"Boundary {d['la']} / {d['lb']}: {-d['dy'] / self.geo['ky']:+.2f} m "
+                      "(release to apply, right button cancels)")
 
     def _release_shift(self, p):
         d = self.drag
@@ -590,7 +618,7 @@ class SectionEditor(QGroupBox):
 
     # --- Lens (suppress / restore / delete)
     def _press_lens(self, p):
-        poly, meta = self._poly_at(p)
+        _poly, meta = self._poly_at(p)
         key = None
         if meta is not None and meta.get("kind") == "manual":
             new = self.state.copy()

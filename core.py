@@ -2,6 +2,7 @@
 import contextlib
 import csv
 import functools
+import heapq
 import difflib
 import io
 import itertools
@@ -20,8 +21,10 @@ from qgis.core import (
     QgsPoint, QgsPointXY, QgsVectorLayer, QgsMessageLog, Qgis,
 )
 
+from . import accel as _accel
 from . import edits as _edits
 from . import patterns as _patterns
+from . import section_labels as _sl
 
 LOG_TAG = "Borehole Geology"
 
@@ -40,6 +43,7 @@ class Cancelled(BaseException):
 
 
 _PROGRESS = {"hook": None}
+PROGRESS_EVERY = 25          # long loops over polygons report their progress (and can be cancelled) this often
 
 
 def set_progress_hook(hook):
@@ -717,6 +721,9 @@ def _convert_to_work_crs(bhs, raw_line, src, src_id, warnings):
     return work_id
 
 
+MAX_ISSUES_PER_BOREHOLE = 5       # overlaps / gaps listed for one borehole (the rest is only counted)
+
+
 def build_boreholes(h1, r1, m1, h2, r2, m2, crs_key="sjtsk", utm_zone=None, utm_south=False):
     """m1: dict name,x,y,z,depth[,azimuth,dip] -> column index (-1 = none).
     m2: dict name,top,bottom,litho[,strat] -> column index (-1 = none).
@@ -905,12 +912,28 @@ def build_boreholes(h1, r1, m1, h2, r2, m2, crs_key="sjtsk", utm_zone=None, utm_
                                         f"older ({age_label(prev_aged.age)}) at {L.top} m - "
                                         "fault or data error?")
                     prev_aged = L
+            if bh.layers[0].top > 0.01:
+                warnings.append(f"{bh.name}: the first layer starts at {bh.layers[0].top} m, "
+                                f"nothing is described from the surface to that depth")
+            n_issue = 0
             for _a, b in zip(bh.layers, bh.layers[1:]):
+                problem = None
                 if b.top < running_bottom - 1e-6:
-                    warnings.append(f"{bh.name}: overlapping layers at {b.top} m")
+                    problem = f"{bh.name}: overlapping layers at {b.top} m"
                 elif b.top > running_bottom + 1e-6:
-                    warnings.append(f"{bh.name}: gap between {running_bottom} and {b.top} m")
+                    problem = f"{bh.name}: gap between {running_bottom} and {b.top} m"
+                if problem:
+                    n_issue += 1
+                    if n_issue <= MAX_ISSUES_PER_BOREHOLE:
+                        warnings.append(problem)
                 running_bottom = max(running_bottom, b.bottom)
+            if n_issue > MAX_ISSUES_PER_BOREHOLE:
+                warnings.append(f"{bh.name}: {n_issue - MAX_ISSUES_PER_BOREHOLE} more overlaps or gaps "
+                                "of layers not listed")
+            n_aged = sum(1 for L in bh.layers if L.age)
+            if 0 < n_aged < len(bh.layers):
+                warnings.append(f"{bh.name}: stratigraphy is missing for {len(bh.layers) - n_aged} of "
+                                f"{len(bh.layers)} layers (they are treated as unknown age)")
         else:
             warnings.append(f"{bh.name}: no layers")
     for raw in sorted(bad_strat):
@@ -1988,10 +2011,15 @@ def _bridge_holes(rings):
         others = [e for h in todo[1:] for e in _ring_edges(h)]
         own = _ring_edges(hole)
         edges = _ring_edges(outer)
-        pairs = sorted(((outer[a][0] - hole[b][0]) ** 2 + (outer[a][1] - hole[b][1]) ** 2, a, b)
-                       for a in range(len(outer)) for b in range(len(hole)))
+        # the candidate pairs as a heap: the nearest pair first (the same order as a full sort), but only as
+        # many pairs are taken out as are needed until a visible one is found
+        pairs = [((outer[a][0] - hole[b][0]) ** 2 + (outer[a][1] - hole[b][1]) ** 2, a, b)
+                 for a in range(len(outer)) for b in range(len(hole))]
+        heapq.heapify(pairs)
+        nearest_pair = pairs[0]
         best = None
-        for _d, i, j in pairs:
+        while pairs:
+            _d, i, j = heapq.heappop(pairs)
             p, q = outer[i], hole[j]
             mid = ((p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0)
             if not inside_polygon(mid):
@@ -2015,7 +2043,7 @@ def _bridge_holes(rings):
                            "a connection lying inside the polygon (invalid or degenerate "
                            "geometry); the nearest vertices were used and the fill of that "
                            "polygon may show an artefact")
-            _d, i, j = pairs[0]
+            _d, i, j = nearest_pair
         else:
             i, j = best
         outer = (outer[:i + 1] + hole[j:] + hole[:j] + [hole[j], outer[i]] + outer[i + 1:])
@@ -2034,8 +2062,11 @@ def _no_overlap(items):
     cannot overlap it, and the union of everything drawn so far (which grows with every polygon)
     is never built - the work stays almost linear for long sections with many boreholes."""
     prior, out = [], []          # prior: (bounding box, geometry) of the polygons kept so far
+    total = len(items)
     try:
-        for item in items:
+        for n_item, item in enumerate(items):
+            if n_item % PROGRESS_EVERY == 0 and total > PROGRESS_EVERY:
+                progress(n_item, total, "2D section - removing the overlaps of the polygons")
             pts, rest = item[0], item[1:]
             raw = QgsGeometry.fromPolygonXY([[QgsPointXY(x, y) for x, y in pts]])
             g, failed = raw, None
@@ -2104,6 +2135,15 @@ def point_in_polygon(pt, poly):
     return ins
 
 
+def points_in_polygon(pts, poly):
+    """[bool] for every point of pts against the polygon (the same result as point_in_polygon one by one;
+    many points at once are tested by the NumPy accelerator when it is available)."""
+    res = _accel.points_in_polygon(pts, poly)
+    if res is None:
+        res = [point_in_polygon(p, poly) for p in pts]
+    return res
+
+
 def age_boundary_lines(items, offset=1.5):
     """items = [(points, litho, age)] (section polygons and borehole columns).
     Returns polylines along the edges where polygons of different age touch."""
@@ -2127,24 +2167,31 @@ def age_boundary_lines(items, offset=1.5):
             continue
         m = len(pts)
         flags = [False] * m
+        mids = []                    # (k, mid x, mid y, unit normal x, unit normal y) of the usable edges
         for k in range(m):
             p, q = pts[k], pts[(k + 1) % m]
             dx, dy = q[0] - p[0], q[1] - p[1]
             ln = math.hypot(dx, dy)
             if ln < 1e-9:
                 continue
-            mx, my = (p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0
-            for j in cands:
-                b = boxes[j]
-                if not (b[0] - offset <= mx <= b[2] + offset and b[1] - offset <= my <= b[3] + offset):
-                    continue
-                # the probe must stay inside a thin layer (never jump over it into the next one)
-                off = min(offset, max(0.02, 0.25 * min(hi, b[3] - b[1])))
-                nx, ny = -dy / ln * off, dx / ln * off
-                if (point_in_polygon((mx + nx, my + ny), items[j][0])
-                        or point_in_polygon((mx - nx, my - ny), items[j][0])):
-                    flags[k] = True
-                    break
+            mids.append((k, (p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0, -dy / ln, dx / ln))
+        for j in cands:
+            b = boxes[j]
+            # the probes of all the edges of this polygon that lie near the candidate, tested at once
+            # (an edge already known to be on a boundary is not tested again)
+            todo = [e for e in mids if not flags[e[0]]
+                    and b[0] - offset <= e[1] <= b[2] + offset and b[1] - offset <= e[2] <= b[3] + offset]
+            if not todo:
+                continue
+            # the probe must stay inside a thin layer (never jump over it into the next one)
+            off = min(offset, max(0.02, 0.25 * min(hi, b[3] - b[1])))
+            plus = [(mx + nx * off, my + ny * off) for _k, mx, my, nx, ny in todo]
+            minus = [(mx - nx * off, my - ny * off) for _k, mx, my, nx, ny in todo]
+            hit_p = points_in_polygon(plus, items[j][0])
+            hit_m = points_in_polygon(minus, items[j][0])
+            for e, a, c in zip(todo, hit_p, hit_m):
+                if a or c:
+                    flags[e[0]] = True
         if not any(flags):
             continue
         if all(flags):
@@ -2168,6 +2215,9 @@ def age_boundary_lines(items, offset=1.5):
 
 def _top_envelope(polys, xl):
     """y of the upper edge of the polygon union at each x (None where nothing is drawn)."""
+    fast = _accel.top_envelope(polys, xl)           # NumPy, the same result; None = use the loop below
+    if fast is not None:
+        return fast
     res = []
     for x in xl:
         ymin = None
@@ -2471,7 +2521,7 @@ def correlation_polygons(proj, LAY, X, Y, cw, curvature=0.6, roundness=0.6,
             for s in range(nseg + 1):
                 f = s / nseg
                 fx, fy = fx1 + f * (fx2 - fx1), fy1 + f * (fy2 - fy1)
-                u = fx / xb
+                u = fx / xb if abs(xb) > 1e-9 else 0.0
                 fpts.append(((1.0 - u) * x_A(fy) + u * x_B(fy), fy))
             lines.append(fpts)               # ONE polyline per fault
             continue
@@ -2602,18 +2652,215 @@ def section_geo(proj, vexag=0.0, curvature=0.6, roundness=0.6, merge_same=False,
             "line": None, "strat_items": [], "terrain_items": []}
 
 
+def section_ext(polys, faults, proj, length, title="3D model section", ties=None):
+    """The `ext` argument of build_section_scene: a section cut out of the 3D model.  polys: [(ring [(d, z)],
+    litho, age)], faults: the lines of model3d.fault_section_lines, proj: the projected boreholes of the corridor,
+    length: length of the section line.  The bounds hold the whole cut and every borehole; the fault lines are
+    cut to the elevations of the model (a fault plane goes on below it).  ties (0.29.1): the crossings of the other
+    sections of the batch, [{"d": station on this section, "name": name of the crossing section, "d_other": its
+    station}] - drawn as vertical marks (tie-lines)."""
+    zs = [z for ring, _l, _a in polys for _d, z in ring]
+    ds = [0.0, float(length)]
+    for p in proj:
+        ds += [p.d_top, p.d_bot]
+        zs += [p.z_at(0.0), p.z_at(p.bh.depth)]
+    if not zs:
+        raise ValueError("The section plane does not cut the model and no borehole lies near it.")
+    zmax, zmin = max(zs), min(zs)
+    lines = []
+    for fl in faults:
+        (da, za), (db, zb) = fl["pts"]
+        pts = [(da, za), (db, zb)]
+        if za < zmin or zb < zmin or za > zmax or zb > zmax:          # clip to the elevation range of the section
+            if abs(zb - za) < 1e-12:
+                continue
+            t0, t1 = sorted(((zmax - za) / (zb - za), (zmin - za) / (zb - za)))
+            t0, t1 = max(t0, 0.0), min(t1, 1.0)
+            if t1 - t0 < 1e-9:
+                continue
+            pts = [(da + (db - da) * t0, za + (zb - za) * t0), (da + (db - da) * t1, za + (zb - za) * t1)]
+        lines.append(dict(fl, pts=pts))
+    return {"polys": list(polys), "faults": lines, "title": title, "ties": list(ties or []),
+            "bounds": (min(ds), max(ds), zmax, zmin), "correlate": False}
+
+
+def edit_fault_line(fl, dip=None, shift=0.0, name=None, zlim=None):
+    """A fault line of a 3D-model section (section_ext) with another apparent dip, moved along the section by
+    `shift` metres and/or renamed (0.29.2).  The line keeps its elevations (its upper and lower end) and its
+    side (the sign of the horizontal run); dip = None keeps the dip; 90 gives a vertical line.  The original
+    dict is not changed."""
+    (da, za), (db, zb) = fl["pts"]
+    if dip is not None:
+        d = float(dip)
+        if not math.isfinite(d) or not 1.0 <= d <= 90.0:
+            raise ValueError("the dip of a fault must be between 1 and 90 degrees")
+        run = 0.0 if d >= 90.0 else abs(zb - za) / math.tan(math.radians(d))
+        side = -1.0 if (db - da) < 0 else 1.0
+        db = da + side * run
+    out = dict(fl, pts=[(da + shift, za), (db + shift, zb)])
+    if dip is not None:
+        out["apparent_dip"] = float(dip)
+    if name is not None:
+        out["name"] = name
+    return out
+
+
 def hatch_brush(code, color=None):
     """Brush with the FGDC lithologic pattern `code` (patterns.py); None when there is none.
     `color` = the colour of the lithology: a dark one gets light pattern lines, any other black."""
     return _patterns.pattern_brush(code, 0.35, color) if code else None
 
 
+# Look of the 2D section that the dialog sets before a section is built (kept out of the long argument list):
+# label level "full" / "compact" / "minimal" (used when labels are on) and the common opacity of the fill of the
+# layers and of their hatching (1 = opaque, the hatching keeps its slightly lighter 0.85 relative to it).
+LABEL_LEVELS = ("full", "compact", "minimal")
+SECTION_STYLE = {"label_level": "full", "alpha": 1.0, "hscale": 0, "unit_labels": True,
+                 "legend_present": True, "declutter": True}
+
+
+def set_section_style(label_level="full", alpha=1.0, hscale=0, unit_labels=True, legend_present=True,
+                      declutter=True):
+    """hscale = the print scale N of 1 : N (0 = the section is fitted to the window); unit_labels = names of the
+    geological units inside the polygons; legend_present = only the lithologies drawn in the section;
+    declutter = labels moved apart so that they do not overlap."""
+    SECTION_STYLE["label_level"] = label_level if label_level in LABEL_LEVELS else "full"
+    try:
+        hs = float(hscale)
+    except (TypeError, ValueError):
+        hs = 0.0
+    SECTION_STYLE["hscale"] = hs if math.isfinite(hs) and 1 <= hs <= _sl.MAX_SCALE else 0
+    SECTION_STYLE["unit_labels"] = bool(unit_labels)
+    SECTION_STYLE["legend_present"] = bool(legend_present)
+    SECTION_STYLE["declutter"] = bool(declutter)
+    try:
+        a = float(alpha)
+    except (TypeError, ValueError):
+        a = 1.0
+    SECTION_STYLE["alpha"] = min(1.0, max(0.1, a)) if math.isfinite(a) else 1.0
+
+
+MAX_UNIT_LABELS = 400       # polygons that get the name of their unit (the largest ones)
+
+
+def _text_rect(it):
+    r = it.sceneBoundingRect()
+    return (r.x(), r.y(), r.width(), r.height())
+
+
+def _quad_rect(quad):
+    xs = [q[0] for q in quad]
+    ys = [q[1] for q in quad]
+    return (min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
+
+
+def _place_section_labels(text, all_texts, movable, shapes, colors, patterns, col_quads, style, scene):
+    """Names of the geological units written INTO the polygons of the section (0.29.2) and a collision-free
+    placing of all the labels that may move (names of the boreholes, elevations, tie-lines, faults, callouts).
+
+    A unit gets a label where one fits inside its polygon (the font shrinks from 8 to 6 pt; a long polygon
+    gets the label repeated); a polygon too thin for the text gets a small callout with a leader line, which is
+    left out when there is no free place.  Returns the items created here (for showing / hiding)."""
+    created = []
+    col_rects = [_quad_rect(q) for q in col_quads]
+    if style.get("unit_labels") and shapes:
+        taken = list(col_rects)
+        order = sorted(shapes, key=lambda sh: -abs(_sl.ring_area(sh[0][0])))
+        for rings, lit, _age in order[:MAX_UNIT_LABELS]:
+            c = colors.get(lit)
+            dark = c is not None and (0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue()) < 110
+            it = text(str(lit), 0, 0, 8, "l", False, QColor(255, 255, 255) if dark else QColor(0, 0, 0))
+            w8, h8 = it.boundingRect().width(), it.boundingRect().height()
+            xs = [p[0] for p in rings[0]]
+            n_rep = max(1, min(4, int((max(xs) - min(xs)) // (w8 * 6 + 1)) + 1))
+            spots, size = [], 8
+            for size in (8, 7, 6):
+                sc = size / 8.0
+                spots = _sl.polygon_label_spots(rings, w8 * sc + 3, h8 * sc + 1, taken, n_rep,
+                                                max(150.0, w8 * 5), 300)
+                if spots:
+                    break
+            if spots:
+                f = QFont()
+                f.setPointSizeF(size)
+                it.setFont(f)
+                w, h = it.boundingRect().width(), it.boundingRect().height()
+                has_pattern = bool(patterns and patterns.get(lit))
+                for n_s, (cx, cy) in enumerate(spots):
+                    cur = it
+                    if n_s:
+                        cur = text(str(lit), 0, 0, size, "l", False, QColor(255, 255, 255) if dark else QColor(0, 0, 0))
+                    cur.setPos(cx - w / 2, cy - h / 2)
+                    created.append(cur)
+                    if has_pattern:           # the hatching must not make the name unreadable
+                        pl = cur.scene().addRect(cx - w / 2 - 1, cy - h / 2, w + 2, h,
+                                                 QPen(Qt.PenStyle.NoPen), QBrush(QColor(255, 255, 255, 170)))
+                        pl.setZValue(4.9)
+                        created.append(pl)
+                    taken.append((cx - w / 2, cy - h / 2, w, h))
+                continue
+            # too thin for the name: a callout beside it (a thin layer is still named)
+            anchor = _sl.polygon_label_spots(rings, 6, 3, col_rects, 1, None, 120)
+            if not (anchor and style.get("unit_labels")):
+                it.setVisible(False)
+                continue
+            ax_, ay_ = anchor[0]
+            it.setBrush(QBrush(QColor(0, 0, 0)))
+            cands = []
+            for r in (14, 28, 44, 66):
+                cands += [(ax_ + r, ay_ - h8 / 2), (ax_ - r - w8, ay_ - h8 / 2),
+                          (ax_ - w8 / 2, ay_ - r - h8), (ax_ - w8 / 2, ay_ + r)]
+            it.setPos(*cands[0])
+            movable.append((it, {"prio": 1, "cands": cands, "optional": True, "anchor": (ax_, ay_),
+                                 "callout": True}))
+            created.append(it)
+
+    mov_ids = {id(it) for it, _m in movable}
+    fixed = col_rects + [_text_rect(t) for t in all_texts if id(t) not in mov_ids]
+    items = []
+    for n_i, (it, m) in enumerate(movable):
+        r = _text_rect(it)
+        items.append({"key": n_i, "x": r[0], "y": r[1], "w": r[2], "h": r[3], "prio": m.get("prio", 0),
+                      "shift": m.get("shift", "v"), "dir": m.get("dir", -1),
+                      "optional": m.get("optional", False), "cands": m.get("cands")})
+    if style.get("declutter", True):
+        res = _sl.declutter_labels(items, fixed)
+    else:
+        res = {i["key"]: (i["x"], i["y"]) for i in items}
+    for n_i, (it, m) in enumerate(movable):
+        if n_i not in res:
+            it.setVisible(False)
+            continue
+        x, y = res[n_i]
+        r0 = items[n_i]
+        moved = abs(x - r0["x"]) > 1.0 or abs(y - r0["y"]) > 1.0
+        dx, dy = x - r0["x"], y - r0["y"]
+        it.setPos(it.pos().x() + dx, it.pos().y() + dy)
+        anchor = m.get("anchor")
+        if anchor is not None and (moved or m.get("callout")):
+            px = min(max(anchor[0], x), x + r0["w"])
+            py = min(max(anchor[1], y), y + r0["h"])
+            ln = it.scene().addLine(anchor[0], anchor[1], px, py, QPen(QColor(90, 90, 90), 0.8))
+            ln.setZValue(4.8)
+            created.append(ln)
+            if m.get("callout"):
+                pl = it.scene().addRect(x - 1, y, r0["w"] + 2, r0["h"], QPen(Qt.PenStyle.NoPen),
+                                        QBrush(QColor(255, 255, 255, 215)))
+                pl.setZValue(4.9)
+                created.append(pl)
+    return created
+
+
 def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
                         curvature=0.6, roundness=0.6, merge_same=False,
                         use_dip=True, transitions=True, faults=None, bedrock_dip=0.0,
                         strat_lines=True, patterns=None, off_tol=OFF_LINE_TOL,
-                        edits=None, poly_cache=None):
+                        edits=None, poly_cache=None, ext=None):
     """Return a QGraphicsScene with the cross section. vexag<=0 -> auto.
+
+    ext (see section_ext) = a section cut out of the 3D model in the 3D viewer (0.29.0): its polygons and fault
+    lines replace the correlation of the boreholes (the boreholes of the corridor are still drawn as columns,
+    and the editing tools work on the polygons).
 
     edits (edits.SectionEdits) = the interactive corrections of the geologist (correlation
     links, suppressed lenses, moved boundaries, hand-drawn lenses); passing it also draws the
@@ -2622,7 +2869,11 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
     scene = QGraphicsScene()
     scene.setBackgroundBrush(QBrush(Qt.GlobalColor.white))
 
-    def text(s, x, y, size=9, align="c", bold=False, color=Qt.GlobalColor.black):
+    all_texts, movable = [], []          # every text of the scene / the labels that may be moved apart
+
+    def text(s, x, y, size=9, align="c", bold=False, color=Qt.GlobalColor.black, move=None):
+        """move = None: the label stays; a dict {"prio", "shift", "dir", "anchor"}: it is a candidate for
+        decluttering (anchor = the point it belongs to; a leader line is drawn when it is moved away)."""
         it = scene.addSimpleText(s)
         f = QFont()
         f.setPointSizeF(size)
@@ -2632,13 +2883,20 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
         w = it.boundingRect().width()
         it.setPos(x - (w / 2 if align == "c" else w if align == "r" else 0), y)
         it.setZValue(5)
+        all_texts.append(it)
+        if move is not None:
+            movable.append((it, move))
         return it
 
-    d0, d1, zmax, zmin = _section_bounds(proj)
+    d0, d1, zmax, zmin = ext["bounds"] if ext is not None else _section_bounds(proj)
     span = max(d1 - d0, 1.0)
     kx = 1000.0 / span
     zr = max(zmax - zmin, 1.0)
     ky = kx * vexag if vexag > 0 else 450.0 / zr
+    h_scale = SECTION_STYLE["hscale"]
+    if h_scale:                     # print scale: a metre of the terrain has its true size on paper
+        kx = _sl.px_per_metre(h_scale)
+        ky = kx * (vexag if vexag > 0 else 1.0)
     cw = 16.0
 
     def X(d):
@@ -2678,19 +2936,35 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
         if brush is not None:
             h = item_poly(brush)
             h.setZValue(z)
-            h.setOpacity(0.85)
+            h.setOpacity(0.85 * SECTION_STYLE["alpha"])
             hatch_items.append(h)
 
     # correlation polygons
     polys, meta, info, missing = [], [], {}, 0
-    if correlate:
+    shapes = []
+    ext_polys, ext_meta = [], []
+    # ext["correlate"] (0.29.2): the polygons are correlated from the boreholes of the corridor (links, faults between
+    # boreholes and the editing tools work as in an ordinary section) instead of taken from the 3D model; the faults
+    # of the 3D viewer, the tie-lines and the bounds of the section stay
+    ext_model = ext is not None and not ext.get("correlate")
+    if ext_model:
+        for i_ext, (ring, lit_ext, age_ext) in enumerate(ext["polys"]):
+            ext_polys.append(([(X(d_), Y(z_)) for d_, z_ in ring], lit_ext, age_ext))
+            ext_meta.append({"k": -2, "kind": "ext", "idx": i_ext})
+    if correlate or ext is not None:
         bedrock = (math.tan(math.radians(bedrock_dip)) * ky / kx) if bedrock_dip and bedrock_dip > 0 else None
         ckey = None
         if poly_cache is not None:
+            # the polygons are in scene units: another scale / exaggeration / extent (0.29.2: changed in the
+            # window of the section) must not bring back the polygons of the old one
             ckey = (tuple(sorted((k, tuple(sorted(v.items()))) for k, v in (faults or {}).items())),
-                    edits.corr_signature() if edits is not None else None)
+                    edits.corr_signature() if edits is not None else None,
+                    round(kx, 9), round(ky, 9), round(d0, 6), round(zmax, 6),
+                    (curvature, roundness, bool(use_dip), bool(transitions), bedrock_dip, bool(merge_same)))
         hit = poly_cache.get(ckey) if poly_cache is not None else None
-        if hit is None:
+        if ext_model:
+            hit = (ext_polys, [], {"meta": ext_meta})      # already cut out of the 3D model
+        elif hit is None:
             info = {}
             polys, flines = correlation_polygons(proj, LAY, X, Y, cw, curvature, roundness,
                                                  use_dip, transitions, faults, ky / kx, bedrock,
@@ -2731,13 +3005,44 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
                 shape.closeSubpath()
             it = scene.addPath(shape, QPen(c.darker(150), 0.6), QBrush(c))
             it.setZValue(0)
+            it.setOpacity(SECTION_STYLE["alpha"])
             add_hatch(lambda b, shape=shape: scene.addPath(shape, no_pen, b), lit, 0.5)
         for n_f, fpts in enumerate(flines, start=1):
             pen = QPen(QColor(170, 0, 0), 2.6)
             for (xa_, ya_), (xb_, yb_) in zip(fpts, fpts[1:]):
                 ln = scene.addLine(xa_, ya_, xb_, yb_, pen)
                 ln.setZValue(4)
-            text(f"F{n_f}", fpts[0][0], fpts[0][1] - 18, 9, "c", True, QColor(170, 0, 0))
+            text(f"F{n_f}", fpts[0][0], fpts[0][1] - 18, 9, "c", True, QColor(170, 0, 0),
+                 move={"prio": 6, "shift": "both", "dir": -1, "anchor": (fpts[0][0], fpts[0][1])})
+
+    # faults of the 3D viewer: the lines where their planes cross the section (true apparent dip)
+    if ext is not None:
+        for n_f, fl in enumerate(ext["faults"], start=1):
+            col_f = QColor(fl.get("color") or "#aa0000")
+            pen = QPen(col_f.darker(110), 2.6)
+            (xa_, ya_), (xb_, yb_) = [(X(d_), Y(z_)) for d_, z_ in fl["pts"]]
+            ln = scene.addLine(xa_, ya_, xb_, yb_, pen)
+            ln.setZValue(4)
+            if labels:
+                lbl = f"{fl['name']} {fl['apparent_dip']:.0f}°" if fl.get("name") else f"F{n_f}"
+                text(lbl, xa_, ya_ - 18, 9, "c", True, col_f.darker(110),
+                     move={"prio": 6, "shift": "both", "dir": -1, "anchor": (xa_, ya_)})
+
+    # crossings with the other sections of a batch (tie-lines): a dashed vertical mark with the name of the section
+    tie_items = []
+    if ext is not None:
+        tie_pen = QPen(QColor(120, 0, 140), 1.6)
+        tie_pen.setDashPattern([6.0, 3.0])
+        for n_t, tie in enumerate(ext.get("ties", [])):
+            xt = X(tie["d"])
+            ln = scene.addLine(xt, Y(zmax) - 12, xt, Y(zmin) + 4, tie_pen)
+            ln.setZValue(4.5)
+            tie_items.append(ln)
+            lbl = f"\u00d7 {tie['name']}"
+            if SECTION_STYLE["label_level"] == "full":
+                lbl += f"  (d = {tie['d_other']:.0f} m)"
+            tie_items.append(text(lbl, xt, Y(zmax) - 64 + 13 * (n_t % 2), 8, "c", True, QColor(120, 0, 140),
+                                  move={"prio": 7, "shift": "both", "dir": -1, "anchor": (xt, Y(zmax) - 12)}))
 
     # boreholes (vertical or inclined)
     col_geoms = {}
@@ -2755,6 +3060,7 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
             q_lay = QPolygonF([QPointF(px, py) for px, py in cg["quad"](L.top, L.bottom)])
             r = scene.addPolygon(q_lay, QPen(Qt.GlobalColor.black, 0.8), QBrush(c))
             r.setZValue(2)
+            r.setOpacity(SECTION_STYLE["alpha"])
             add_hatch(lambda b, q_lay=q_lay: scene.addPolygon(q_lay, no_pen, b), L.litho, 2.5)
         if dashed:
             # dashed outline on a white halo: stays readable above lithologic patterns
@@ -2768,13 +3074,17 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
             x_top, y_top = cg["x0"], cg["y0"]
             x_bot, y_bot = cg["x1"], cg["y1"]
             z_bot = bh.z_at(bh.depth)
-            text(bh.name, x_top, y_top - 36, 9, "c", True)
-            text(f"{bh.z:.2f}", x_top, y_top - 20, 8)
-            text(f"{z_bot:.2f}", x_bot, y_bot + 3, 8)
-            info_lbl = f"d={p.d_top - d0:.1f} m\noff={p.offset:.1f} m"
-            if bh.dip > 0:
-                info_lbl += f"\naz={bh.azimuth:g}°, dip={bh.dip:g}°"
-            text(info_lbl, x_top, Y(zmin) + 22, 7)
+            level = SECTION_STYLE["label_level"]
+            text(bh.name, x_top, y_top - 36, 9, "c", True,
+                 move={"prio": 10, "shift": "both", "dir": -1, "anchor": (x_top, y_top)})
+            if level != "minimal":
+                text(f"{bh.z:.2f}", x_top, y_top - 20, 8, move={"prio": 5, "shift": "v", "dir": -1})
+                text(f"{z_bot:.2f}", x_bot, y_bot + 3, 8, move={"prio": 5, "shift": "v", "dir": 1})
+            if level == "full":
+                info_lbl = f"d={p.d_top - d0:.1f} m\noff={p.offset:.1f} m"
+                if bh.dip > 0:
+                    info_lbl += f"\naz={bh.azimuth:g}°, dip={bh.dip:g}°"
+                text(info_lbl, x_top, Y(zmin) + 22, 7, move={"prio": 3, "shift": "v", "dir": 1})
 
     # interfaces between stratigraphic sequences of different age
     strat_pen = QPen(QColor(30, 30, 30), 2.6)
@@ -2853,7 +3163,10 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
     # legend
     lx, ly = xr + 25, Y(zmax)
     text("Legend", lx, ly - 20, 9, "l", True)
-    used = lithologies([p.bh for p in proj])
+    used = _sl.present_lithologies(
+        [L.litho for p in proj for L in LAY[id(p.bh)]],
+        [lit_ for _r, lit_, _a in shapes] + [lit_ for _pts, lit_, _a in polys] + [e[1] for e in ext_polys],
+        list(colors), SECTION_STYLE["legend_present"])
     for i, lit in enumerate(used):
         scene.addRect(lx, ly + i * 20, 18, 14, QPen(Qt.GlobalColor.black, 0.8),
                       QBrush(colors.get(lit, QColor(Qt.GlobalColor.gray))))
@@ -2864,14 +3177,24 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
         strat_items.append(scene.addLine(lx, yy + 7, lx + 18, yy + 7, strat_pen))
         strat_items.append(text("Stratigraphic boundary", lx + 24, yy - 1, 9, "l"))
 
-    text(f"Geological cross section - {len(proj)} boreholes, length {span:.1f} m, "
-         f"V:H = {ky / kx:.1f}:1", ax, Y(zmax) - 82, 11, "l", True)
+    scale_txt = ""
+    if h_scale:
+        scale_txt = (f", scale {_sl.format_scale(h_scale)} (vertical "
+                     f"{_sl.format_scale(_sl.vscale_from_vexag(h_scale, ky / kx))})")
+    text(f"{ext['title'] if ext is not None else 'Geological cross section'} - {len(proj)} boreholes, "
+         f"length {span:.1f} m, V:H = {ky / kx:.1f}:1{scale_txt}", ax, Y(zmax) - 82, 11, "l", True)
+
+    # names of the geological units inside the polygons + collision-free placing of the labels
+    unit_items = _place_section_labels(text, all_texts, movable, shapes, colors, patterns,
+                                       [col_geoms[id(p.bh)]["quad"](0.0, p.bh.depth) for p in proj],
+                                       SECTION_STYLE, scene)
     scene.setSceneRect(scene.itemsBoundingRect().adjusted(-20, -20, 20, 20))
     # geometry of the section in scene units, used for the 3D fence model
     scene.geo = {"polys": list(polys), "cols": cols, "d0": d0, "kx": kx, "ky": ky,
                  "zmax": zmax, "line": None,
                  "strat_items": strat_items, "terrain_items": terrain_items,
-                 "hatch_items": hatch_items,
+                 "hatch_items": hatch_items, "tie_items": tie_items, "unit_items": unit_items,
+                 "h_scale": h_scale, "legend": list(used), "span": span, "zr": zr,
                  # for the editing tools
                  "meta": meta, "links": links, "link_items": link_items,
                  "mark_items": mark_items, "col_layers": col_layers, "edits_missing": missing}
@@ -2900,6 +3223,16 @@ def _close_hairlines(g):
 
 MIN_HOLE_AREA = 60.0        # scene units^2: smaller holes inside a merged shape are closed
 
+# "Fast mode for large sections": with more polygons than `polygons` the (expensive) closing of hairline
+# gaps is skipped when the polygons are merged for drawing; the shapes are still joined, only hairline gaps
+# between polygons of one lithology stay.  (The 6. Settings tab of 0.28.1 will switch it.)
+LARGE_SECTION = {"fast": True, "polygons": 400}
+
+
+def set_fast_large_sections(enabled=True, polygons=400):
+    LARGE_SECTION["fast"] = bool(enabled)
+    LARGE_SECTION["polygons"] = max(1, int(polygons))
+
 
 def _merged_shapes(polys, by_age=True):
     """[(rings, litho, age)]: touching polygons of the same lithology (and, with by_age, the
@@ -2911,7 +3244,12 @@ def _merged_shapes(polys, by_age=True):
     for pts, lit, age in polys:
         groups.setdefault((lit, repr(age) if by_age else None), []).append((pts, age))
     out = []
-    for (lit, _a), members in groups.items():
+    fast = LARGE_SECTION["fast"] and len(polys) > LARGE_SECTION["polygons"]
+    if fast:
+        log_debug(f"2D section: {len(polys)} polygons - fast mode, hairline gaps between the merged polygons "
+                  "are not closed")
+    for n_group, ((lit, _a), members) in enumerate(groups.items()):
+        progress(n_group, len(groups), "2D section - joining the polygons of the same lithology")
         age = members[0][1] if by_age else None
         if len(members) > 1:
             try:
@@ -2922,7 +3260,8 @@ def _merged_shapes(polys, by_age=True):
                         g = g.makeValid()
                     geoms.append(g)
                 u = QgsGeometry.unaryUnion(geoms)
-                u = _close_hairlines(u)
+                if not fast:
+                    u = _close_hairlines(u)
                 parts = [] if u.isNull() else [p for p in u.asGeometryCollection()
                                                if p.type() == Qgis.GeometryType.Polygon]
                 if parts:
@@ -2971,19 +3310,28 @@ def apply_edit_geometry(polys, meta, edits, X, Y, ky):
 
 
 # ------------------------------------------------------------------- layers
+POINT_BATCH = 1000
+
+
 def make_borehole_point_layer(boreholes):
     lyr = QgsVectorLayer(
         "PointZ?field=name:string(256)&field=z:double&field=depth:double"
         "&field=azimuth:double&field=dip:double",
         "Boreholes", "memory")
     lyr.setCrs(work_crs())              # the CRS object, not an authid text in the URI
+    ok = True
     feats = []
-    for b in boreholes:
+    for n_bh, b in enumerate(boreholes):
         f = QgsFeature(lyr.fields())
         f.setGeometry(QgsGeometry(QgsPoint(b.x, b.y, b.z)))
         f.setAttributes([b.name, b.z, b.depth, b.azimuth, b.dip])
         feats.append(f)
-    ok, _added = lyr.dataProvider().addFeatures(feats)
+        if len(feats) >= POINT_BATCH:            # thousands of boreholes: added in batches, can be cancelled
+            progress(n_bh, len(boreholes), "Boreholes layer")
+            ok = lyr.dataProvider().addFeatures(feats)[0] and ok
+            feats = []
+    if feats:
+        ok = lyr.dataProvider().addFeatures(feats)[0] and ok
     if not ok:
         log_warning("The layer of the boreholes could not be filled (the provider refused the features)")
     lyr.updateExtents()

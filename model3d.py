@@ -18,7 +18,9 @@ import math
 
 from qgis.PyQt.QtGui import QColor
 
-from . import core
+from . import accel, core
+
+accel.set_logger(core.log_warning)
 
 
 # ------------------------------------------------------------------ helpers
@@ -75,6 +77,137 @@ def _plan_dist(b, x, y):
     return math.hypot(b.x + t * dx - x, b.y + t * dy - y)
 
 
+class _CollarIndex:
+    """Bucket grid over the collars of the boreholes: the nearest boreholes of a point without measuring
+    every borehole (a hundred of boreholes x tens of thousands of cells was the slow part of the grid and
+    the full model).  The result is EXACTLY the same as sorting all the boreholes by the distance of the
+    collar (a tie keeps the order of the boreholes), so the models do not change."""
+
+    SMALL = 24                          # up to this many boreholes the plain sort is as fast
+
+    def __init__(self, bhs):
+        self.bhs = bhs
+        self.inclined = [i for i, b in enumerate(bhs) if b.dip > 0.0 and b.depth > 0.0]
+        n = len(bhs)
+        self.brute = n <= self.SMALL
+        if self.brute:
+            return
+        xs, ys = [b.x for b in bhs], [b.y for b in bhs]
+        self.x0, self.y0 = min(xs), min(ys)
+        w, h = max(xs) - self.x0, max(ys) - self.y0
+        self.size = max(math.sqrt(max(w, 1e-6) * max(h, 1e-6) / n) * 1.5, max(w, h) / 200.0, 1e-6)
+        self.nx, self.ny = int(w / self.size) + 1, int(h / self.size) + 1
+        self.cells = {}
+        for i, (x, y) in enumerate(zip(xs, ys)):
+            self.cells.setdefault((int((x - self.x0) / self.size), int((y - self.y0) / self.size)), []).append(i)
+
+    def nearest(self, x, y, m):
+        """[(distance of the collar, index)] of the m nearest boreholes (all of them when fewer), the
+        nearest first; equal distances in the order of the boreholes."""
+        bhs = self.bhs
+        m = max(1, min(m, len(bhs)))
+        if self.brute:
+            return sorted((math.hypot(b.x - x, b.y - y), i) for i, b in enumerate(bhs))[:m]
+        cx, cy = math.floor((x - self.x0) / self.size), math.floor((y - self.y0) / self.size)
+        last = max(abs(cx), abs(cx - self.nx + 1), abs(cy), abs(cy - self.ny + 1))      # ring that reaches every cell
+        found, r = [], 0
+        while True:
+            for gx in range(cx - r, cx + r + 1):
+                edge_x = abs(gx - cx) == r
+                for gy in (range(cy - r, cy + r + 1) if edge_x else (cy - r, cy + r)):
+                    for i in self.cells.get((gx, gy), ()):
+                        b = bhs[i]
+                        found.append((math.hypot(b.x - x, b.y - y), i))
+            if len(found) >= m:
+                found.sort()
+                if found[m - 1][0] < r * self.size or r >= last:    # nothing unseen can be closer
+                    return found[:m]
+            elif r >= last:
+                found.sort()
+                return found[:m]
+            r += 1
+
+    def near_trace(self, x, y, maxdist):
+        """Is some borehole TRACE (the whole inclined hole, not only the collar) within maxdist of (x, y)?
+        The same answer as min(_plan_dist(b, x, y) for b in bhs) <= maxdist."""
+        if self.nearest(x, y, 1)[0][0] <= maxdist:     # a collar is a point of its trace
+            return True
+        return any(_plan_dist(self.bhs[i], x, y) <= maxdist for i in self.inclined)
+
+
+class _LevelNeighbours:
+    """For one grid cell: the k boreholes nearest to it (by the distance of their TRACE at that elevation)
+    at many elevations.  The pure Python method is the reference (the original loop); the NumPy method
+    ranks all the boreholes at once and then measures only the few best candidates exactly with the same
+    formulas, so both give the same result."""
+
+    MARGIN = 3                              # candidates kept beyond k (the ranking is approximate)
+
+    def __init__(self, bhs, cos_dip, k, maxdist):
+        self.bhs, self.cos_dip, self.k, self.maxdist = bhs, cos_dip, max(1, k), maxdist
+        self.np = accel.numpy_module()
+        if self.np is not None:
+            np = self.np
+            trig = [(math.sin(math.radians(b.dip)), math.sin(math.radians(b.azimuth)),
+                     math.cos(math.radians(b.azimuth))) for b in bhs]
+            self.X = np.array([b.x for b in bhs])
+            self.Y = np.array([b.y for b in bhs])
+            self.Z = np.array([b.z for b in bhs])
+            self.D = np.array([b.depth for b in bhs])
+            self.CD = np.array([cos_dip[id(b)] for b in bhs])
+            self.SI = np.array([t[0] for t in trig])
+            self.SA = np.array([t[1] for t in trig])
+            self.CA = np.array([t[2] for t in trig])
+
+    def _exact(self, j, zc, cx, cy):
+        b = self.bhs[j]
+        md_z = max(0.0, min(b.depth, (b.z - zc) / self.cos_dip[id(b)]))
+        bx, by, _ = b.point_at(md_z)
+        return math.hypot(bx - cx, by - cy)
+
+    def _python(self, cx, cy, zcs):
+        out = []
+        for zc in zcs:
+            z_dist = []
+            for j, b in enumerate(self.bhs):
+                d_z = self._exact(j, zc, cx, cy)
+                if self.maxdist <= 0 or d_z <= self.maxdist:
+                    z_dist.append((d_z, b))
+            z_dist.sort(key=lambda t: t[0])
+            out.append(z_dist[:self.k])
+        return out
+
+    def _numpy(self, cx, cy, zcs):
+        np = self.np
+        zc = np.asarray(zcs, dtype=float)[:, None]
+        md = np.clip((self.Z[None, :] - zc) / self.CD[None, :], 0.0, self.D[None, :])
+        horiz = md * self.SI[None, :]
+        d = np.hypot(self.X[None, :] + horiz * self.SA[None, :] - cx,
+                     self.Y[None, :] + horiz * self.CA[None, :] - cy)
+        kk = min(len(self.bhs), self.k + self.MARGIN)
+        cand = np.argsort(d, axis=1, kind="stable")[:, :kk].tolist()      # ties: the lower index first
+        out = []
+        for row, z in zip(cand, zcs):
+            z_dist = []
+            for j in sorted(row):                                         # the order of the boreholes
+                d_z = self._exact(j, z, cx, cy)
+                if self.maxdist <= 0 or d_z <= self.maxdist:
+                    z_dist.append((d_z, self.bhs[j]))
+            z_dist.sort(key=lambda t: t[0])
+            out.append(z_dist[:self.k])
+        return out
+
+    def at(self, cx, cy, zcs):
+        """[[(distance, borehole), ...] best first] for every elevation of zcs."""
+        if self.np is not None:
+            try:
+                return self._numpy(cx, cy, zcs)
+            except Exception as e:           # whatever goes wrong: the reference method
+                accel.note_fallback("grid_model", e)
+                self.np = None
+        return self._python(cx, cy, zcs)
+
+
 def grid_model(boreholes, cell=0.0, dz=2.0, mode="elevation", k=4, maxdist=0.0,
                margin=0.1, max_prisms=80000):
     """Block model on a square grid.
@@ -109,14 +242,15 @@ def grid_model(boreholes, cell=0.0, dz=2.0, mode="elevation", k=4, maxdist=0.0,
         raise ValueError(f"Grid of {nx} x {ny} cells is too large - increase the cell size.")
     prisms = []
     eps = 1.0
+    nearest = _LevelNeighbours(bhs, cos_dip, k, maxdist)
+    index = _CollarIndex(bhs)
     ncells = 0
     for ix in range(nx):
         core.progress(ix, nx, "Grid model - computing the cells")
         for iy in range(ny):
             cx, cy = x0 + (ix + 0.5) * cell, y0 + (iy + 0.5) * cell
-            dist = sorted(((math.hypot(b.x - cx, b.y - cy), b) for b in bhs),
-                          key=lambda t: t[0])
-            if maxdist > 0 and min(_plan_dist(b, cx, cy) for b in bhs) > maxdist:
+            dist = [(d, bhs[i]) for d, i in index.nearest(cx, cy, max(1, k))]     # the k nearest collars
+            if maxdist > 0 and not index.near_trace(cx, cy, maxdist):
                 continue                    # (an inclined hole counts with its whole trace, not the collar)
             near = [(d, b) for d, b in dist[:max(1, k)] if maxdist <= 0 or d <= maxdist]
             if not near:                    # only the deeper part of an inclined hole is near
@@ -133,25 +267,18 @@ def grid_model(boreholes, cell=0.0, dz=2.0, mode="elevation", k=4, maxdist=0.0,
             i_top = int(math.ceil(g / dz)) - 1          # the top block contains the ground surface
             i_min = int(math.floor(zbot / dz))
             seq = []
-            for i in range(i_top, i_min - 1, -1):
+            levels = range(i_top, i_min - 1, -1)
+            near_z = nearest.at(cx, cy, [(i + 0.5) * dz for i in levels])
+            for i, z_dist in zip(levels, near_z):
                 zc = (i + 0.5) * dz
                 dg = max(g - zc, 0.0)
                 if i == i_top and qt > 0:
                     dg = 0.0        # the top block holds the ground surface: a Quaternary cover
                                     # thinner than dz / 2 must not vanish
-                # weight boreholes by horizontal distance to their trace at elevation zc
-                z_dist = []
-                for b in bhs:
-                    cd = cos_dip[id(b)]
-                    md_z = max(0.0, min(b.depth, (b.z - zc) / cd))
-                    bx, by, _ = b.point_at(md_z)
-                    d_z = math.hypot(bx - cx, by - cy)
-                    if maxdist <= 0 or d_z <= maxdist:
-                        z_dist.append((d_z, b))
+                # (z_dist: the nearest boreholes by the distance of their trace at elevation zc)
                 if not z_dist:
                     seq.append((i, None, False))
                     continue
-                z_dist.sort(key=lambda t: t[0])
                 z_wts = [(1.0 / (d * d + eps), b) for d, b in z_dist[:max(1, k)]]
                 votes = {}
                 if qt > 0 and dg <= qt:                            # Quaternary cover
@@ -208,7 +335,7 @@ def grid_model(boreholes, cell=0.0, dz=2.0, mode="elevation", k=4, maxdist=0.0,
             if len(prisms) > max_prisms:
                 raise ValueError("The model would contain too many blocks - increase the "
                                  "cell size or the vertical step.")
-    return prisms, {"cell": cell, "cells": ncells, "nx": nx, "ny": ny}
+    return prisms, {"cell": cell, "cells": ncells, "nx": nx, "ny": ny, "engine": accel.engine_label()}
 
 
 # -------------------------------------------------------------- fence model
@@ -375,6 +502,11 @@ def _style_layer(layer, color, edges=False):
         mat = QgsPhongMaterialSettings()
         mat.setDiffuse(color)
         mat.setAmbient(color.darker(160))
+        try:                                # a soft highlight like the web viewer (rocks are matt, not plastic)
+            mat.setSpecular(QColor(40, 40, 40))
+            mat.setShininess(24)
+        except (AttributeError, TypeError) as e:
+            core.log_debug(f"3D material specular not available: {type(e).__name__}: {e}")
         sym.setMaterialSettings(mat)
         try:
             sym.setAddBackFaces(True)       # the faces are seen from both sides
@@ -450,7 +582,7 @@ def build_layers(solids, colors, group_name, edges=False, registry=None, volume=
     try:
         add(solids or [], " - panels" if volume else "")
         add(volume or [], " - volume")
-    except core.Cancelled:                 # discard what has been made so far
+    except BaseException:                  # cancelled or failed: discard what has been made so far
         QgsProject.instance().removeMapLayers(made)
         for lit in list((registry or {})):
             registry[lit] = [lid for lid in registry[lit] if lid not in made]
@@ -1090,13 +1222,13 @@ def _join_nodes(v3, out):
         groups = _match_runs(lists)
         for runs in groups:
             have = [r for r in runs if r]
-            mid = sum((r[0] + r[1]) / 2.0 for r in have) / len(have)
+            z_mid = sum((r[0] + r[1]) / 2.0 for r in have) / len(have)
             tb = []
             for r, v in zip(runs, v3):
                 if r:
                     tb.append(r)
                     continue
-                z0 = _tip_level(v, mid)          # pinch-out of the missing layer at this node
+                z0 = _tip_level(v, z_mid)          # pinch-out of the missing layer at this node
                 tb.append((z0, z0))
             if all(r[0] - r[1] < 1e-6 for r in tb):
                 continue
@@ -1149,19 +1281,25 @@ def smooth_model(boreholes, cell=0.0, dz=2.0, mode="elevation", k=4, maxdist=0.0
     cand_n = max(2 * k, 8)
     # how far an inclined hole can lie from its collar (horizontally)
     reach = {id(b): b.depth * math.sin(math.radians(b.dip)) for b in bhs}
+    index = _CollarIndex(bhs)
     cache = {}
 
     def column(x, y):
         key = (round(x, 6), round(y, 6))
         if key in cache:
             return cache[key]
-        dl = sorted(((math.hypot(b.x - x, b.y - y), b) for b in bhs), key=lambda t: t[0])
-        cands = [b for _, b in dl[:cand_n]]
+        # the nearest collars only (all that the code below needs: the first cand_n + 1 and the inclined
+        # holes), found through the bucket grid instead of sorting every borehole for every node
+        near = index.nearest(x, y, cand_n)
+        dl = [(d, bhs[i]) for d, i in near]
+        cands = [b for _, b in dl]
         # a long inclined hole whose collar is farther than the candidates but whose trace can
         # pass under the point (as in grid_model, which looks at every hole) is a candidate too
-        if len(dl) > cand_n:
+        if len(bhs) > cand_n:
             dmax = dl[cand_n - 1][0]
-            cands += [b for d, b in dl[cand_n:] if reach[id(b)] > 0 and d - reach[id(b)] <= dmax]
+            taken = {i for _d, i in near}
+            far = sorted((math.hypot(bhs[i].x - x, bhs[i].y - y), i) for i in index.inclined if i not in taken)
+            cands += [bhs[i] for d, i in far if reach[id(bhs[i])] > 0 and d - reach[id(bhs[i])] <= dmax]
         wc = _shepard(dl, max(1, k))
         ws = sum(w for w, _ in wc)
         g = sum(w * b.z for w, b in wc) / ws                       # ground elevation
@@ -1241,8 +1379,7 @@ def smooth_model(boreholes, cell=0.0, dz=2.0, mode="elevation", k=4, maxdist=0.0
         def valid(i, j):
             if (i, j) not in ok:
                 x, y = x0 + i * cell, y0 + j * cell
-                ok[(i, j)] = (maxdist <= 0
-                              or min(_plan_dist(b, x, y) for b in bhs) <= maxdist)
+                ok[(i, j)] = maxdist <= 0 or index.near_trace(x, y, maxdist)
             return ok[(i, j)]
 
         def node(i, j):
@@ -1403,3 +1540,556 @@ def network_solids(bhs, edges, make_geo, width=1.0, step=5.0, dz=2.0, dem=None,
         raise ValueError("The model would contain too many objects - shorten the maximum "
                          "panel length or select fewer boreholes.")
     return solids, volume
+
+
+LARGE_MODEL_BODIES = 30000         # an estimate above this is shown to the user before the model is made
+
+
+def estimate_full_model(boreholes, cell=0.0, smooth=True, extent="hull", margin=0.1):
+    """A quick estimate of the size of the full model BEFORE it is made (no interpolation is run).
+
+    Returns {"nx", "ny", "cell", "columns", "bodies", "limit_bodies", "too_large", "large"}: the mesh, the
+    number of columns (nodes / cells) and the rough number of bodies (columns x the mean number of layers of
+    a borehole; a hull covers about half of its bounding rectangle).  `too_large` = the model code would
+    refuse it; `large` = it will take a long time and the user should confirm."""
+    bhs = drop_coincident([b for b in boreholes if b.layers])
+    if len(bhs) < 2:
+        return None
+    xs = [b.x for b in bhs] + [b.point_at(b.depth)[0] for b in bhs]
+    ys = [b.y for b in bhs] + [b.point_at(b.depth)[1] for b in bhs]
+    ext = max(max(xs) - min(xs), max(ys) - min(ys), 1.0)
+    cell = cell if cell > 0 else max(ext / 25.0, 1.0)
+    pad = margin * ext
+    nx = int(math.ceil((max(xs) - min(xs) + 2 * pad) / cell))
+    ny = int(math.ceil((max(ys) - min(ys) + 2 * pad) / cell))
+    columns = nx * ny
+    share = 0.5 if (smooth and extent == "hull") else 1.0
+    layers = sum(len(core.clean_layers(b.layers)) for b in bhs) / len(bhs)
+    bodies = int(columns * share * max(layers, 1.0))
+    if smooth:
+        limit = MAX_SMOOTH_CELLS
+        too_large = columns * share > limit
+    else:
+        limit = 80000
+        too_large = columns > 40000 or bodies > limit
+    return {"nx": nx, "ny": ny, "cell": cell, "columns": columns, "bodies": bodies, "limit_bodies": limit,
+            "too_large": too_large, "large": bodies > LARGE_MODEL_BODIES}
+
+
+# ================================================================= 2D section cut out of the 3D solids (0.29.0)
+# The geologist draws the section line in the 3D viewer; the plugin cuts the closed solids of the chosen
+# model(s) with the vertical plane(s) through the line.  Everything here is pure Python (no QGIS calls), so it
+# is tested without QGIS (tests/test_section3d.py).  The plane through a segment of the line is treated as
+# lying an infinitely small distance on the negative side of the given position (a vertex exactly on the plane
+# counts as lying on the positive side): faces that lie IN the plane are then never cut, every edge is crossed
+# by the same rule from both of its faces, so the cuts of a closed solid are always closed loops.
+SECTION_SNAP = 4                 # decimals (0.1 mm) at which the ends of the cut segments are joined into loops
+MAX_SECTION_LINE_POINTS = 200
+
+
+def section_segments(pts):
+    """The straight pieces of the section line: [(x0, y0, ux, uy, s0, length)] with the unit direction
+    (ux, uy) and the station s0 of the start of the piece.  Zero-length pieces are dropped; a line without
+    length is an error."""
+    out, s = [], 0.0
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+        length = math.hypot(x1 - x0, y1 - y0)
+        if not math.isfinite(length) or length < 1e-9:
+            continue
+        out.append((x0, y0, (x1 - x0) / length, (y1 - y0) / length, s, length))
+        s += length
+    if not out:
+        raise ValueError("The section line has no length.")
+    return out
+
+
+def line_azimuth(pts):
+    """Compass azimuth (0 = N, 90 = E) of the first piece of the section line, degrees."""
+    x0, y0, ux, uy, _s, _l = section_segments(pts)[0]
+    return math.degrees(math.atan2(ux, uy)) % 360.0
+
+
+def apparent_dip(dip, dip_direction, azimuth):
+    """Apparent dip (degrees) of a plane (true dip `dip`, dipping towards the compass azimuth `dip_direction`)
+    seen in a vertical section with the compass azimuth `azimuth`: tan(apparent) = tan(dip) * |cos(dd - az)|.
+    Along the dip direction it is the true dip, along the strike it is 0."""
+    if dip >= 90.0 - 1e-9:
+        return 90.0                                     # a vertical plane is vertical in every section that cuts it
+    t = math.tan(math.radians(dip)) * abs(math.cos(math.radians(dip_direction - azimuth)))
+    return math.degrees(math.atan(t))
+
+
+def _edge_cut(a, b, da, db):
+    """The point where the edge a-b crosses the plane (signed distances da >= 0 > db or the reverse).  The
+    ends are put in a fixed order first, so the two faces that share the edge get the identical point."""
+    if a > b:
+        a, b, da, db = b, a, db, da
+    t = da / (da - db)
+    return (a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2]))
+
+
+def _slice_solid(faces, seg):
+    """Cut one closed solid with the plane of the line piece `seg` (see section_segments).  Returns the
+    segments [((s1, z1), (s2, z2))] of the cut in the coordinates (station along the piece, elevation)."""
+    px, py, ux, uy, _s0, _length = seg
+    nx, ny = -uy, ux                                    # unit normal of the plane (left of the line)
+    out = []
+    for ring in faces:
+        m = len(ring)
+        if m < 3:
+            continue
+        dist = [(p[0] - px) * nx + (p[1] - py) * ny for p in ring]
+        side = [d >= 0.0 for d in dist]
+        cuts = []
+        for i in range(m):
+            j = (i + 1) % m
+            if side[i] != side[j]:
+                x, y, z = _edge_cut(ring[i], ring[j], dist[i], dist[j])
+                cuts.append(((x - px) * ux + (y - py) * uy, z))
+        if len(cuts) < 2:
+            continue
+        cuts.sort()
+        for k in range(0, len(cuts) - 1, 2):             # an odd rest (a damaged face) is dropped
+            if cuts[k] != cuts[k + 1]:
+                out.append((cuts[k], cuts[k + 1]))
+    return out
+
+
+def _solid_touches_plane(faces, seg):
+    """False when every vertex of the solid is on the same side of the plane (the cheap test before slicing)."""
+    px, py, ux, uy, _s0, _length = seg
+    nx, ny = -uy, ux
+    first = None
+    for ring in faces:
+        for p in ring:
+            s = (p[0] - px) * nx + (p[1] - py) * ny >= 0.0
+            if first is None:
+                first = s
+            elif s != first:
+                return True
+    return False
+
+
+def _chain_loops(segments):
+    """Join the cut segments into closed loops: [[(s, z), ...]].  The second value is the number of chains that
+    did not close (an open mesh); they are closed by a straight line so that something is still drawn."""
+    def key(p):
+        return (round(p[0], SECTION_SNAP), round(p[1], SECTION_SNAP))
+    ends = {}
+    for i, (a, b) in enumerate(segments):
+        ends.setdefault(key(a), []).append(i)
+        ends.setdefault(key(b), []).append(i)
+    used = [False] * len(segments)
+    loops, open_chains = [], 0
+    for i0, (a0, b0) in enumerate(segments):
+        if used[i0]:
+            continue
+        used[i0] = True
+        chain = [a0, b0]
+        start = key(a0)
+        while key(chain[-1]) != start:
+            nxt = None
+            for j in ends.get(key(chain[-1]), ()):
+                if not used[j]:
+                    nxt = j
+                    break
+            if nxt is None:
+                break
+            used[nxt] = True
+            a, b = segments[nxt]
+            chain.append(b if key(a) == key(chain[-1]) else a)
+        if key(chain[-1]) == start:
+            chain.pop()
+        else:
+            open_chains += 1
+        if len(chain) >= 3:
+            loops.append(chain)
+    return loops, open_chains
+
+
+def _area2(ring):
+    return sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(ring, ring[1:] + ring[:1]))
+
+
+def _loops_to_polygons(loops):
+    """Outlines with their holes: a loop inside an odd number of other loops is a hole of the smallest loop that
+    contains it.  Returns the rings of the polygons, a hole joined to its outline by a zero-width bridge."""
+    n = len(loops)
+    if n == 1:
+        return [loops[0]]
+    areas = [abs(_area2(r)) for r in loops]
+    parents = []
+    for i, r in enumerate(loops):
+        inside = [j for j in range(n) if j != i and areas[j] > areas[i]
+                  and core.point_in_polygon(r[0], loops[j])]
+        parents.append(inside)
+    depth = [len(p) for p in parents]
+    outs = []
+    for i in range(n):
+        if depth[i] % 2 == 0:
+            holes = [loops[j] for j in range(n) if depth[j] % 2 == 1 and parents[j]
+                     and min(parents[j], key=lambda q: areas[q]) == i]
+            outs.append(core._bridge_holes([loops[i]] + holes) if holes else loops[i])
+    return outs
+
+
+def _clip_strip(ring, lo, hi):
+    """A polygon [(s, z)] cut to lo <= s <= hi (Sutherland-Hodgman; a concave polygon may keep zero-width
+    connections along the cut, which a fill does not show)."""
+    def clip(pts, inside, cut):
+        out = []
+        for k, p in enumerate(pts):
+            q = pts[k - 1]
+            pin, qin = inside(p), inside(q)
+            if pin != qin:
+                out.append(cut(q, p))
+            if pin:
+                out.append(p)
+        return out
+
+    def at(limit):
+        return lambda q, p: (limit, q[1] + (p[1] - q[1]) * (limit - q[0]) / (p[0] - q[0]))
+    if min(p[0] for p in ring) >= lo and max(p[0] for p in ring) <= hi:
+        return ring
+    ring = clip(ring, lambda p: p[0] >= lo, at(lo))
+    if len(ring) >= 3:
+        ring = clip(ring, lambda p: p[0] <= hi, at(hi))
+    return ring if len(ring) >= 3 and abs(_area2(ring)) > 1e-9 else []
+
+
+STRIP_EPS = 1e-6                 # m: a solid that lies further than this outside the piece of the line is skipped
+MIN_INDEX = 64                   # solids: fewer than this and the plain loop is faster than NumPy
+
+
+def _in_strip(faces, seg):
+    """False when the whole solid lies before the start or after the end of the piece of the line (the cut would
+    be clipped away anyway).  The pure Python twin of the NumPy test of _SolidGroup.candidates."""
+    px, py, ux, uy, _s0, length = seg
+    lo = hi = None
+    for ring in faces:
+        for p in ring:
+            u = (p[0] - px) * ux + (p[1] - py) * uy
+            lo = u if lo is None or u < lo else lo
+            hi = u if hi is None or u > hi else hi
+    return lo is not None and hi >= -STRIP_EPS and lo <= length + STRIP_EPS
+
+
+class _SolidGroup:
+    """The solids of one group of the 3D model with their vertices in NumPy arrays (made once, used by every
+    section of a batch): candidates(seg) = the solids that the vertical plane of a piece of the line really
+    crosses within the piece.  Without NumPy (or after an error) the same test runs in plain Python."""
+
+    def __init__(self, solids):
+        self.solids = solids
+        self.xy = self.starts = self.ids = None
+        np = accel.numpy_module()
+        if np is None or len(solids) < MIN_INDEX:
+            return
+        try:
+            pts, starts, ids = [], [], []
+            for i, (faces, _lit) in enumerate(solids):
+                n0 = len(pts)
+                for ring in faces:
+                    pts.extend((p[0], p[1]) for p in ring)
+                if len(pts) > n0:                       # a solid without vertices can never be cut
+                    starts.append(n0)
+                    ids.append(i)
+            if ids:
+                self.xy = np.asarray(pts, dtype=float).reshape(-1, 2)
+                self.starts = np.asarray(starts, dtype=np.intp)
+                self.ids = np.asarray(ids, dtype=np.intp)
+        except (ValueError, TypeError, MemoryError) as e:
+            accel.note_fallback("SolidIndex", e)
+            self.xy = None
+
+    def candidates(self, seg):
+        px, py, ux, uy, _s0, length = seg
+        np = accel.numpy_module()
+        if self.xy is not None and np is not None:
+            try:
+                dx, dy = self.xy[:, 0] - px, self.xy[:, 1] - py
+                side = ((dx * (-uy) + dy * ux) >= 0.0).astype(np.intp)       # the same arithmetic as the loop
+                u = dx * ux + dy * uy
+                size = np.diff(np.append(self.starts, len(side)))
+                pos = np.add.reduceat(side, self.starts)
+                ok = ((pos > 0) & (pos < size)
+                      & (np.maximum.reduceat(u, self.starts) >= -STRIP_EPS)
+                      & (np.minimum.reduceat(u, self.starts) <= length + STRIP_EPS))
+                return self.ids[ok].tolist()
+            except (ValueError, TypeError, MemoryError, IndexError) as e:
+                accel.note_fallback("SolidIndex.candidates", e)
+                self.xy = None
+        return [i for i, (faces, _lit) in enumerate(self.solids)
+                if _solid_touches_plane(faces, seg) and _in_strip(faces, seg)]
+
+
+class SolidIndex:
+    """Prepared solids of the 3D models of a session for cutting many sections (0.29.3): build it once and pass it to
+    section_polygons / section_polygons_batch.  Models are not copied; do not change them while it is in use."""
+
+    def __init__(self, models):
+        self.models = models
+        self._groups = {}
+
+    def group(self, name):
+        g = self._groups.get(name)
+        if g is None:
+            g = self._groups[name] = _SolidGroup([(faces, lit) for faces, lit in self.models[name]])
+        return g
+
+
+def section_polygons(models, line, source=None, hidden=(), progress=True, index=None):
+    """Cut the closed solids with the vertical plane (planes) of the section line.
+
+    models: {group name: [(faces, litho)]} (faces = rings of (x, y, z)); line: [(x, y), ...] (a straight line or a
+    broken line; every piece is cut by its own plane and the result is laid out along the line); source: the
+    name of one group, a list of names, or None for all of them; hidden: lithologies that are left out;
+    index: a SolidIndex of `models` (0.29.3; made here when None) - many sections of one model share it.
+    Returns {"polys": [(ring [(d, z)], litho, None)], "length": total length, "open": chains that did not close,
+    "solids": number of solids that the plane crosses}; d = distance along the line from its start."""
+    segs = section_segments(line)
+    wanted = None if source in (None, "") else ([source] if isinstance(source, str) else list(source))
+    names = [g for g in models if wanted is None or g in wanted]
+    if not names:
+        raise ValueError("The chosen model is not available - create it first.")
+    skip = set(hidden)
+    idx = index if index is not None and index.models is models else SolidIndex(models)
+    polys, crossed, open_n = [], 0, 0
+    # the pieces of the line that each solid really reaches, found for all the solids at once
+    work = []                                           # [(group name, solid number, [segs])]
+    for g in names:
+        grp = idx.group(g)
+        per = {}
+        for seg in segs:
+            for i in grp.candidates(seg):
+                if grp.solids[i][1] not in skip:
+                    per.setdefault(i, []).append(seg)
+        work += [(g, i, per[i]) for i in sorted(per)]
+    for n, (g, i, its_segs) in enumerate(work):
+        if progress and n % 200 == 0:
+            core.progress(n, len(work), "2D section - cutting the 3D model")
+        faces, lit = idx.group(g).solids[i]
+        hit = False
+        for seg in its_segs:
+            cut = _slice_solid(faces, seg)
+            if not cut:
+                continue
+            loops, bad = _chain_loops(cut)
+            open_n += bad
+            for ring in _loops_to_polygons(loops):
+                ring = _clip_strip(ring, 0.0, seg[5])
+                if len(ring) >= 3:
+                    polys.append(([(seg[4] + s, z) for s, z in ring], lit, None))
+                    hit = True
+        crossed += 1 if hit else 0
+    return {"polys": polys, "length": segs[-1][4] + segs[-1][5], "open": open_n, "solids": crossed}
+
+
+def section_polygons_batch(models, requests, progress=True):
+    """Cut the model(s) for many sections at once (a series of parallel sections, a checked batch): the vertices of
+    the solids are prepared ONCE (NumPy) and every section only tests them against its plane.  requests:
+    [{"line": [(x, y), ...], "source": name | list | None, "hidden": (...)}]; returns one section_polygons result
+    per request, in the same order (the same results as cutting them one by one)."""
+    idx = SolidIndex(models)
+    return [section_polygons(models, r["line"], r.get("source"), r.get("hidden", ()), progress, idx)
+            for r in requests]
+
+
+def fault_section_lines(faults, line):
+    """Where fault planes of the 3D viewer cross the section.  faults: [{"name", "color", "corners": four (x, y, z)
+    corners of the plane in the ring order, "dip", "dip_direction"}].  Returns [{"name", "color", "pts": [(d, z),
+    (d, z)], "apparent_dip" (degrees from the horizontal in the section, true scale), "towards" (+1 = the plane
+    dips to the right, towards the larger d; -1 = to the left; 0 = vertical)}] - one entry per piece of the line
+    that the fault crosses."""
+    segs = section_segments(line)
+    out = []
+    for f in faults:
+        ring = f["corners"]
+        for px, py, ux, uy, s0, length in segs:
+            nx, ny = -uy, ux
+            dist = [(p[0] - px) * nx + (p[1] - py) * ny for p in ring]
+            side = [d >= 0.0 for d in dist]
+            cuts = []
+            for i in range(len(ring)):
+                j = (i + 1) % len(ring)
+                if side[i] != side[j]:
+                    x, y, z = _edge_cut(ring[i], ring[j], dist[i], dist[j])
+                    cuts.append(((x - px) * ux + (y - py) * uy, z))
+            if len(cuts) < 2:
+                continue
+            cuts.sort()
+            (sa, za), (sb, zb) = cuts[0], cuts[-1]
+            if sb - sa < 1e-9 and abs(zb - za) < 1e-9:
+                continue
+            lo, hi = max(sa, 0.0), min(sb, length)             # only the part inside the piece of the line
+            if hi < lo:
+                continue
+            if sb - sa > 1e-12:
+                za2 = za + (zb - za) * (lo - sa) / (sb - sa)
+                zb2 = za + (zb - za) * (hi - sa) / (sb - sa)
+            else:
+                za2, zb2 = za, zb
+            ds, dz = hi - lo, zb2 - za2
+            if abs(ds) < 1e-9 and abs(dz) < 1e-9:
+                continue
+            app = math.degrees(math.atan2(abs(dz), abs(ds)))
+            towards = 0 if app > 89.999 else (1 if dz * ds < 0 else -1)
+            out.append({"name": f.get("name", ""), "color": f.get("color", "#d9302c"),
+                        "pts": [(s0 + lo, za2), (s0 + hi, zb2)], "apparent_dip": app, "towards": towards})
+    return out
+
+
+# ================================================================= several sections at once (0.29.1)
+MAX_SERIES = 100                 # the most sections one series makes (the viewer and the schema allow 100 per batch)
+
+
+def _fmt_m(v):
+    """A signed, short number of metres for a section name: +50, -25.5, 0."""
+    v = round(float(v), 3)
+    return "0" if abs(v) < 1e-9 else f"{v:+g}"
+
+
+def section_series(line, mode, spacing, start, stop, length=None):
+    """A series of sections made from a base line (the list of the 3D viewer, 'Series').
+
+    mode "parallel": the base line moved sideways by start, start + spacing, ... up to stop metres (positive = to the
+    LEFT of the direction A -> B, measured across the chord from the first to the last point; the shape of a
+    broken line is kept).  mode "across": straight sections at right angles to the line, at the stations start,
+    start + spacing, ... up to stop metres from A (measured along the line, stop is limited to its length), each
+    `length` metres long and centred on the line; they run from its right side to its left side.
+    Returns [{"label": text for the name, "line": [(x, y), ...]}]; ValueError for nonsense (no length, spacing <= 0,
+    start > stop, more than MAX_SERIES sections)."""
+    pts = [(float(x), float(y)) for x, y in line]
+    segs = section_segments(pts)
+    if not segs:
+        raise ValueError("The base line has no length.")
+    spacing, start, stop = float(spacing), float(start), float(stop)
+    if not all(math.isfinite(v) for v in (spacing, start, stop)) or spacing <= 0.0:
+        raise ValueError("The spacing must be a positive number.")
+    total = segs[-1][4] + segs[-1][5]
+    if mode == "parallel":
+        (x0, y0), (x1, y1) = pts[0], pts[-1]
+        chord = math.hypot(x1 - x0, y1 - y0)
+        if chord < 1e-9:
+            raise ValueError("The first and the last point of a closed line cannot give the side of the series.")
+        nx, ny = -(y1 - y0) / chord, (x1 - x0) / chord
+        positions = start, min(stop, 1e12)
+    elif mode == "across":
+        length = float(length or 0.0)
+        if not math.isfinite(length) or length <= 0.0:
+            raise ValueError("The length of the sections must be a positive number.")
+        stop = min(stop, total)
+        start = max(start, 0.0)
+        positions = start, stop
+    else:
+        raise ValueError(f"Unknown kind of series: {mode!r}.")
+    lo, hi = positions
+    if hi < lo - 1e-9:
+        raise ValueError("The end of the range is before its start.")
+    count = int(math.floor((hi - lo) / spacing + 1e-9)) + 1
+    if count > MAX_SERIES:
+        raise ValueError(f"The series would have {count} sections (the most is {MAX_SERIES}) - increase the spacing "
+                         "or shorten the range.")
+    out = []
+    for k in range(count):
+        v = lo + k * spacing
+        if mode == "parallel":
+            out.append({"label": _fmt_m(v) + " m", "line": [(x + nx * v, y + ny * v) for x, y in pts]})
+            continue
+        seg = next((s for s in segs if v <= s[4] + s[5] + 1e-9), segs[-1])
+        px, py, ux, uy, s0, ln = seg
+        t = min(max(v - s0, 0.0), ln)
+        cx, cy = px + ux * t, py + uy * t
+        h = length / 2.0
+        out.append({"label": f"{round(v, 3):g} m",
+                    "line": [(cx + uy * h, cy - ux * h), (cx - uy * h, cy + ux * h)]})
+    return out
+
+
+def _crossings_python(lines, tol=1e-6):
+    """The pure Python reference of section_crossings (below).
+
+    lines: [[(x, y), ...], ...].  Returns, for every line, [{"other": index of the crossing line, "d": the station on
+    THIS line, "d_other": the station on the other one}] sorted by d.  Parallel and overlapping pieces do not
+    count; a crossing exactly at a vertex of a broken line is reported once; a line does not cross itself."""
+    prepared = []
+    for ln in lines:
+        segs = section_segments([(float(x), float(y)) for x, y in ln])
+        xs = [p[0] for p in ln]
+        ys = [p[1] for p in ln]
+        prepared.append((segs, (min(xs), min(ys), max(xs), max(ys))))
+    out = [[] for _ in lines]
+    for i, (sa, ba) in enumerate(prepared):
+        for j, (sb, bb) in enumerate(prepared):
+            if i == j or ba[0] > bb[2] or bb[0] > ba[2] or ba[1] > bb[3] or bb[1] > ba[3]:
+                continue
+            found = []
+            for ax, ay, aux, auy, as0, alen in sa:
+                for bx, by, bux, buy, bs0, blen in sb:
+                    den = aux * buy - auy * bux                       # sin of the angle between the pieces
+                    if abs(den) < 1e-9:
+                        continue
+                    qx, qy = bx - ax, by - ay
+                    t = (qx * buy - qy * bux) / den                   # metres along a
+                    u = (qx * auy - qy * aux) / den                   # metres along b
+                    if -tol <= t <= alen + tol and -tol <= u <= blen + tol:
+                        d, d2 = as0 + min(max(t, 0.0), alen), bs0 + min(max(u, 0.0), blen)
+                        if not any(abs(d - f[0]) < 10 * tol and abs(d2 - f[1]) < 10 * tol for f in found):
+                            found.append((d, d2))
+            out[i] += [{"other": j, "d": d, "d_other": d2} for d, d2 in found]
+        out[i].sort(key=lambda c: (c["d"], c["other"]))
+    return out
+
+
+def _crossings_shapely(sh, lines, tol=1e-6):
+    """section_crossings with shapely 2 (STRtree finds the pairs of lines that can meet, the intersection is exact):
+    the same result as _crossings_python, only the tolerance `tol` beyond the ends of a line is not applied."""
+    geoms = []
+    for ln in lines:
+        pts = []
+        for x, y in ln:                                 # repeated points make no segment (as in the Python loop)
+            q = (float(x), float(y))
+            if not pts or q != pts[-1]:
+                pts.append(q)
+        geoms.append(sh.LineString(pts) if len(pts) >= 2 else None)
+    live = [g for g in geoms if g is not None]
+    tree = sh.STRtree(live)
+    pos = {id(g): i for i, g in enumerate(geoms) if g is not None}
+    out = [[] for _ in lines]
+    for i, ga in enumerate(geoms):
+        if ga is None:
+            continue
+        for k in tree.query(ga):
+            gb = live[int(k)]
+            j = pos[id(gb)]
+            if j == i:
+                continue
+            found = []
+            inter = ga.intersection(gb)
+            parts = list(inter.geoms) if hasattr(inter, "geoms") else [inter]
+            for part in parts:
+                if part.geom_type != "Point":               # an overlapping piece does not count
+                    continue
+                d, d2 = float(ga.project(part)), float(gb.project(part))
+                if not any(abs(d - f[0]) < 10 * tol and abs(d2 - f[1]) < 10 * tol for f in found):
+                    found.append((d, d2))
+            out[i] += [{"other": j, "d": d, "d_other": d2} for d, d2 in found]
+        out[i].sort(key=lambda c: (c["d"], c["other"]))
+    return out
+
+
+def section_crossings(lines, tol=1e-6):
+    """Where the section lines cross each other (the tie-lines of the 2D sections).
+
+    lines: [[(x, y), ...], ...].  Returns, for every line, [{"other": index of the crossing line, "d": the station on
+    THIS line, "d_other": the station on the other one}] sorted by d.  Parallel and overlapping pieces do not
+    count; a crossing exactly at a vertex of a broken line is reported once; a line does not cross itself.
+    With shapely installed (0.29.3) the exact intersections are found with an STRtree; without it (or after an
+    error) the pure Python loop gives the result."""
+    sh = accel.shapely_module() if len(lines) > 2 else None
+    if sh is not None:
+        try:
+            return _crossings_shapely(sh, lines, tol)
+        except (ValueError, TypeError, AttributeError, RuntimeError, IndexError) as e:
+            accel.note_fallback("section_crossings (shapely)", e)
+    return _crossings_python(lines, tol)

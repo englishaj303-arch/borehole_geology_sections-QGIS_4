@@ -15,23 +15,114 @@ depths, distance along the section and elevation - never scene pixels or object 
 This module needs no QGIS classes, so the geometry can be tested on its own.
 """
 import bisect
+import contextlib
 import copy
 import json
 import math
+import os
+import shutil
+import tempfile
 from dataclasses import dataclass, field
 
 GAP = 0.75          # scene units: two polygon edges closer than this are one contact
 MAX_ITEMS = 10000   # per list in an edit file
 MAX_COORD = 1e7     # distance / elevation (m) in an edit file
+MAX_SHIFT = 10000.0  # a moved boundary (m); a larger shift is not a geologist's correction
 MAX_TEXT = 256      # lithology / borehole name
 MAX_FILE_BYTES = 5 * 1024 * 1024   # an edit file is a few KB; a bigger one is not an edit file
+
+
+MAX_HISTORY = 100        # undo steps kept (every step is a whole copy of the edits)
+
+
+def write_text_atomic(path, text):
+    """Write `text` to `path` as a whole or not at all (OSError when it cannot be done).
+
+    A NEW file with an unpredictable name is written in the same folder and then put in place, so a
+    ready link called <name>.json.tmp cannot redirect the writing and a failure leaves the old file
+    as it was; the file keeps the permissions of the old one."""
+    tmp = None
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=".edits_", suffix=".tmp",
+                                   dir=os.path.dirname(os.path.abspath(path)))
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        if os.path.exists(path):
+            with contextlib.suppress(OSError):
+                shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        if tmp:
+            with contextlib.suppress(OSError):
+                os.remove(tmp)
+        raise
+
+
+class EditHistory:
+    """The edits of a section with the Undo / Redo history (no Qt, so it is tested without QGIS).
+
+    The section editor gives `rebuild(quiet)` - it redraws the section from `state` and says whether it
+    worked.  A change that cannot be drawn is never kept: the state goes back to what worked."""
+
+    def __init__(self, initial, limit=MAX_HISTORY):
+        self.state = initial
+        self.hist = [initial.copy()]
+        self.pos = 0
+        self.limit = limit
+        self.busy = False                  # a rebuild is running (no second change meanwhile)
+
+    def commit(self, new, rebuild):
+        """Apply the changed copy `new`.  True = kept and remembered, False = could not be drawn (the
+        old state was drawn again), None = ignored (a rebuild is already running)."""
+        if self.busy:
+            return None
+        self.busy = True
+        old = self.state
+        self.state = new
+        try:
+            ok = rebuild(False)
+        except BaseException:
+            self.state = old
+            raise
+        finally:
+            self.busy = False
+        if not ok:
+            self.state = old
+            rebuild(True)                  # back to what worked, no second message
+            return False
+        del self.hist[self.pos + 1:]
+        self.hist.append(new.copy())
+        self.pos += 1
+        if len(self.hist) > self.limit:    # the oldest steps go: a long session stays small
+            drop = len(self.hist) - self.limit
+            del self.hist[:drop]
+            self.pos -= drop
+        return True
+
+    def goto(self, pos, rebuild):
+        """Go to the step `pos` of the history (Undo / Redo).  True / False as commit; None = ignored."""
+        if self.busy or not (0 <= pos < len(self.hist)):
+            return None
+        self.busy = True
+        old, old_pos = self.state, self.pos
+        self.state, self.pos = self.hist[pos].copy(), pos
+        try:
+            ok = rebuild(False)
+        except BaseException:
+            self.state, self.pos = old, old_pos
+            raise
+        finally:
+            self.busy = False
+        if not ok:
+            self.state, self.pos = old, old_pos
+            rebuild(True)
+        return bool(ok)
 
 
 def read_edit_file(path):
     """Text of an edit file: a regular file of at most MAX_FILE_BYTES (a device, a FIFO or a huge
     file is refused; the descriptor is checked after opening, so there is no race)."""
     import stat
-    import os
     with open(path, "rb") as fh:
         st = os.fstat(fh.fileno())
         if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE_BYTES:
@@ -154,9 +245,6 @@ class SectionEdits:
                 raise ValueError("a layer key needs 0 <= top < bottom")
             return (text(k[0], "borehole", True), round(top, 3), round(bottom, 3))
 
-        def text_or_none(v, name):
-            return text(v, name)
-
         ed = SectionEdits()
         for it in items("forced"):
             if not isinstance(it, (list, tuple)) or len(it) != 3:
@@ -173,10 +261,13 @@ class SectionEdits:
         for s in items("shifts"):
             if not isinstance(s, dict):
                 raise ValueError("invalid shift")
+            dz = num(s.get("dz"), "dz")
+            if abs(dz) > MAX_SHIFT:
+                raise ValueError("invalid shift: dz out of range")
             ed.shifts.append({"d": num(s.get("d"), "d"), "z": num(s.get("z"), "z"),
-                              "dz": num(s.get("dz"), "dz"),
-                              "la": text_or_none(s.get("la"), "la"),
-                              "lb": text_or_none(s.get("lb"), "lb")})
+                              "dz": dz,
+                              "la": text(s.get("la"), "la"),
+                              "lb": text(s.get("lb"), "lb")})
         for ln in items("lenses"):
             if not isinstance(ln, dict):
                 raise ValueError("invalid lens")
