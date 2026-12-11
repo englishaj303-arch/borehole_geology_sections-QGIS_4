@@ -178,6 +178,17 @@ def _signed_volume(coords, rings):
     return vol / 6.0
 
 
+def _ring_area(coords, ring):
+    """Area of a (possibly non-planar) polygon: half the length of the Newell vector."""
+    nx = ny = nz = 0.0
+    for k in range(len(ring)):
+        a, b = coords[ring[k]], coords[ring[(k + 1) % len(ring)]]
+        nx += (a[1] - b[1]) * (a[2] + b[2])
+        ny += (a[2] - b[2]) * (a[0] + b[0])
+        nz += (a[0] - b[0]) * (a[1] + b[1])
+    return 0.5 * math.sqrt(nx * nx + ny * ny + nz * nz)
+
+
 def _triangles(rings):
     return [(r[0], r[k], r[k + 1]) for r in rings for k in range(1, len(r) - 1)]
 
@@ -202,10 +213,8 @@ def check_solid(faces, tol=TOL, second_opinion=True):
         seen.add(key)
     degenerate = collapsed
     area_eps = tol * tol
-    for (a, b, c) in _triangles(rings):
-        pa, pb, pc = coords[a], coords[b], coords[c]
-        n = _cross(_sub(pb, pa), _sub(pc, pa))
-        if 0.5 * math.sqrt(_dot(n, n)) <= area_eps:
+    for ring in rings:                     # a whole face without area (a polygon with a collinear corner is fine)
+        if _ring_area(coords, ring) <= area_eps:
             degenerate += 1
     vol = _signed_volume(coords, rings)
     report = {
@@ -311,10 +320,15 @@ def _pt_tri_dist2(p, a, b, c):
 _RAY = (0.5773502691896258, 0.3421, 0.7391)          # an arbitrary direction: no face is parallel to it by design
 
 
-def _inside(p, coords, tris):
-    """Ray casting (an odd number of crossings = inside) with the Moller-Trumbore test."""
+_RAYS = (_RAY, (-0.2965, 0.8129, -0.5018), (0.1573, -0.4417, 0.8832))      # fallbacks for a ray on an edge
+_EDGE_EPS = 1e-9
+
+
+def _ray_parity(p, coords, tris, d):
+    """(inside by this ray, True when the ray passed (almost) through an edge or a vertex of a triangle - the
+    count may then be wrong: a shared edge is counted twice or not at all)."""
     hits = 0
-    d = _RAY
+    on_edge = False
     for (ia, ib, ic) in tris:
         a, b, c = coords[ia], coords[ib], coords[ic]
         e1, e2 = _sub(b, a), _sub(c, a)
@@ -325,15 +339,30 @@ def _inside(p, coords, tris):
         f = 1.0 / det
         s = _sub(p, a)
         u = f * _dot(s, h)
-        if u < 0.0 or u > 1.0:
+        if u < -_EDGE_EPS or u > 1.0 + _EDGE_EPS:
             continue
         q = _cross(s, e1)
         v = f * _dot(d, q)
-        if v < 0.0 or u + v > 1.0:
+        if v < -_EDGE_EPS or u + v > 1.0 + _EDGE_EPS:
             continue
         if f * _dot(e2, q) > 1e-12:
+            if min(u, v, 1.0 - u - v) < _EDGE_EPS:
+                on_edge = True
             hits += 1
-    return hits % 2 == 1
+    return hits % 2 == 1, on_edge
+
+
+def _inside(p, coords, tris):
+    """Ray casting (an odd number of crossings = inside) with the Moller-Trumbore test.  A ray that hits an edge or
+    a vertex (a regular grid of blocks makes that possible) is repeated in another direction (0.30.11); when all
+    the rays are doubtful the majority of them decides."""
+    votes = []
+    for d in _RAYS:
+        inside, doubtful = _ray_parity(p, coords, tris, d)
+        if not doubtful:
+            return inside
+        votes.append(inside)
+    return sum(votes) * 2 > len(votes)
 
 
 class _Prepared:
@@ -558,6 +587,9 @@ def repair_solid(faces, tol=TOL, cap_holes=True):
     dropped = collapsed
     seen, kept = set(), []
     for ring in rings:
+        if _ring_area(coords, ring) <= tol * tol:     # no area: nothing to keep
+            dropped += 1
+            continue
         key = _canon(ring)
         if key in seen:
             dropped += 1

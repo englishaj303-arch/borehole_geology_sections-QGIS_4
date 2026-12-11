@@ -7,6 +7,53 @@
 """
 
 UI_CS = {
+    "Show the corridor and the boreholes of the section in the map": "Zobrazit v mapě koridor a vrty řezu",
+    "The corridor (the maximum distance) around the line, and the boreholes: green = used, orange = used with a dashed outline (farther than the dashed limit), grey = left out because another borehole is closer than the minimum spacing.":
+        "Koridor (maximální vzdálenost) kolem linie a vrty: zelená = použité, oranžová = použité s přerušovaným obrysem (dál než mez), šedá = vynechané, protože jiný vrt je blíž než minimální rozestup.",
+    "No sheet frame": "Bez rámu listu",
+    "A4 landscape": "A4 na šířku", "A4 portrait": "A4 na výšku", "A3 landscape": "A3 na šířku", "A3 portrait": "A3 na výšku",
+    "Sheet frame (preview)": "Rám listu (náhled)",
+    "Draws the outline of a sheet of paper (true size at the print scale) over the section, to see whether the drawing fits. It is not part of the exports.":
+        "Nakreslí obrys listu papíru (ve skutečné velikosti při tiskovém měřítku) přes řez, aby bylo vidět, zda se výkres vejde. Do exportů nepatří.",
+    " - drawing {} x {} mm: ": " - výkres {0} x {1} mm: ",
+    "fits": "vejde se", "does not fit": "nevejde se",
+    " (set a print scale for the true size)": " (pro skutečnou velikost nastavte tiskové měřítko)",
+    "The layers of the boreholes of this log with the depths, thicknesses, lithology, description and stratigraphy, as a table for the documentation.":
+        "Vrstvy vrtů tohoto záznamu s hloubkami, mocnostmi, litologií, popisem a stratigrafií jako tabulka pro dokumentaci.",
+    "Layers table": "Tabulka vrstev",
+    "CSV (*.csv)": "CSV (*.csv)",
+    "From [m]": "Od [m]", "To [m]": "Do [m]", "Thickness [m]": "Mocnost [m]",
+    "Save style template...": "Uložit šablonu stylu...",
+    "Load style template...": "Načíst šablonu stylu...",
+    "Saves only the colours, grain sizes and patterns of the lithologies (not the paths of the CSV files), to use in another project.":
+        "Uloží jen barvy, zrnitosti a šrafy litologií (ne cesty k CSV souborům), pro použití v jiném projektu.",
+    "Applies the colours, grain sizes and patterns of a template to the lithologies with the same names; the other ones wait for data that contain them.":
+        "Použije barvy, zrnitosti a šrafy šablony na litologie se stejnými názvy; ostatní čekají na data, která je obsahují.",
+    "Style template": "Šablona stylu",
+    "Style template (*.json)": "Šablona stylu (*.json)",
+    "Load data first: the table of the lithologies is empty.": "Nejdřív načtěte data: tabulka litologií je prázdná.",
+    "Style template saved to {} ({} lithologies).": "Šablona stylu uložena do {0} ({1} litologií).",
+    "Style template loaded: {} of {} lithologies styled.": "Šablona stylu načtena: styl dostalo {0} z {1} litologií.",
+    "Style template loaded: {} of {} lithologies styled, {} entries wait for other data.": "Šablona stylu načtena: styl dostalo {0} z {1} litologií, {2} záznamů čeká na jiná data.",
+    "Unsaved edits": "Neuložené úpravy",
+    "{} unsaved edit(s) of this section were found (the window was closed or QGIS ended before they were saved). Restore them?":
+        "Byly nalezeny neuložené úpravy tohoto řezu ({0}) - okno bylo zavřeno nebo QGIS skončil dřív, než se uložily. Obnovit je?",
+    "{} edit(s) restored.": "Obnoveno úprav: {0}.",
+    "What is missing or inconsistent in the loaded data: boreholes without layers, layers with no lithology or stratigraphy, overlaps, gaps ... Saved as .txt or .csv.":
+        "Co v načtených datech chybí nebo si odporuje: vrty bez vrstev, vrstvy bez litologie nebo stratigrafie, překryvy, mezery ... Uloží se jako .txt nebo .csv.",
+    "Text (*.txt);;Table (*.csv)": "Text (*.txt);;Tabulka (*.csv)",
+    "No problems found.": "Žádné problémy nenalezeny.",
+    "{} boreholes, {} layers.": "{0} vrtů, {1} vrstev.",
+    "Problem": "Problém", "Detail": "Podrobnosti",
+    "Boreholes without layers": "Vrty bez vrstev",
+    "Layers with the bottom not below the top (zero or negative thickness)": "Vrstvy se spodkem ne pod vrškem (nulová nebo záporná mocnost)",
+    "Overlapping layers": "Překrývající se vrstvy",
+    "Gaps between layers": "Mezery mezi vrstvami",
+    "First layer does not start at the surface": "První vrstva nezačíná u povrchu",
+    "Layers deeper than the total depth of the borehole": "Vrstvy hlouběji než celková hloubka vrtu",
+    "Layers without a lithology": "Vrstvy bez litologie",
+    "Layers without a stratigraphy": "Vrstvy bez stratigrafie",
+    "Other warnings of the loader (skipped lines, coordinates, names ...)": "Další varování při načtení (přeskočené řádky, souřadnice, názvy ...)",
     "Pan": "Posun",
     "Pan and zoom only (no editing)": "Jen posun a zvětšení (bez úprav)",
     "Move boundary": "Posun rozhraní",
@@ -25,12 +72,6 @@ UI_CS = {
         "Vazba odstraněna - obě vrstvy už nejsou korelovány (končí jako čočky nebo boční změna).",
     # ---- window, tabs
     "Borehole Geology Sections": "Geologické řezy z vrtů",
-    "1. Data": "1. Data",
-    "2. Lithology (colour, grain size)": "2. Litologie (barva, zrnitost)",
-    "3. Borehole logs": "3. Profily vrtů",
-    "4. 2D section": "4. 2D řez",
-    "5. 3D model": "5. 3D model",
-    "6. Settings": "6. Nastavení",
     "Cancel": "Zrušit",
     "Export": "Export",
     "Error": "Chyba",
@@ -43,6 +84,13 @@ UI_CS = {
     "Borehole {}": "Vrt {0}",
     "Faults": "Zlomy",
     "Lithology": "Litologie",
+    "Data": "Data",
+    "Borehole logs": "Profily vrtů",
+    "Help": "Nápověda",
+    "Export CSV": "Export CSV",
+    "Settings file": "Soubor nastavení",
+    "Choose the tabs:": "Vyberte karty:",
+    "Choose at least one tab.": "Vyberte alespoň jednu kartu.",
     "Stratigraphy": "Stratigrafie",
     "Legend": "Legenda",
     "3D viewer": "3D prohlížeč",
@@ -54,7 +102,7 @@ UI_CS = {
     "2D section": "2D řez",
     "DEM": "DMT",
 
-    # ---- tab 1: data
+    # ---- the Data tab: data
     "Boreholes CSV": "CSV s vrty",
     "Layers CSV": "CSV s vrstvami",
     "File": "Soubor",
@@ -90,11 +138,11 @@ UI_CS = {
         "Vyberte sloupec pro každé povinné pole (některý seznam je prázdný).",
     "Cannot read {}: {}": "Nelze přečíst {0}: {1}",
     "No data": "Žádná data",
-    "Load data first (tab 1).": "Nejdříve načtěte data (karta 1).",
+    "Load data first (the Data tab).": "Nejdříve načtěte data (karta Data).",
     "No boreholes loaded": "Nejsou načteny žádné vrty",
     "Coordinate system changed": "Změnil se souřadnicový systém",
-    "The coordinate system settings (tab 1) were changed after the data were loaded. Press Load data again so that the boreholes, the map layer, the sections and the 3D models use the new settings.":
-        "Nastavení souřadnicového systému (karta 1) bylo změněno po načtení dat. Stiskněte znovu Načíst data, aby vrty, vrstva v mapě, řezy a 3D modely používaly nové nastavení.",
+    "The coordinate system settings (the Data tab) were changed after the data were loaded. Press Load data again so that the boreholes, the map layer, the sections and the 3D models use the new settings.":
+        "Nastavení souřadnicového systému (karta Data) bylo změněno po načtení dat. Stiskněte znovu Načíst data, aby vrty, vrstva v mapě, řezy a 3D modely používaly nové nastavení.",
     "WARNING: the coordinate system settings were changed after the data were loaded - press Load data again, otherwise the old coordinates are used.":
         "POZOR: nastavení souřadnicového systému bylo změněno po načtení dat - stiskněte znovu Načíst data, jinak se použijí staré souřadnice.",
     "The file is in degrees or Web Mercator, which cannot be used for distances in metres: the plugin works in {} (UTM zone of the boreholes); the QGIS project keeps {}.":
@@ -114,13 +162,13 @@ UI_CS = {
     "WARNING: the file {} of the settings was not found - choose it again.":
         "POZOR: soubor {0} z nastavení nebyl nalezen - vyberte jej znovu.",
 
-    # ---- tab 2: lithology
-    "Colours, grain sizes and patterns are filled after loading data. Colours are\nused in all outputs. The grain size (guessed from the name - check it) is\nused in the sedimentary records of tab 3. The pattern (FGDC lithologic\npatterns) is used in the logs of tab 3 and in the 2D section.":
-        "Barvy, zrnitosti a šrafy se vyplní po načtení dat. Barvy se používají\nve všech výstupech. Zrnitost (odhadnutá z názvu - zkontrolujte ji) se používá\nv sedimentárních záznamech na kartě 3. Šrafa (litologické šrafy FGDC)\nse používá v profilech na kartě 3 a ve 2D řezu.",
+    # ---- the Lithology tab: lithology
+    "Colours, grain sizes and patterns are filled after loading data. Colours are\nused in all outputs. The grain size (guessed from the name - check it) is\nused in the sedimentary records of the Borehole logs tab. The pattern (FGDC lithologic\npatterns) is used in the logs of the Borehole logs tab and in the 2D section.":
+        "Barvy, zrnitosti a šrafy se vyplní po načtení dat. Barvy se používají\nve všech výstupech. Zrnitost (odhadnutá z názvu - zkontrolujte ji) se používá\nv sedimentárních záznamech na kartě Profily vrtů. Šrafa (litologické šrafy FGDC)\nse používá v profilech na kartě Profily vrtů a ve 2D řezu.",
     "Search pattern (code or name)...": "Hledat šrafu (kód nebo název)...",
-    "Colours and grain sizes of the rocks are set in tab 2.": "Barvy a zrnitosti hornin se nastavují na kartě 2.",
+    "Colours and grain sizes of the rocks are set in the Lithology tab.": "Barvy a zrnitosti hornin se nastavují na kartě Litologie.",
 
-    # ---- tab 3: logs
+    # ---- the Borehole logs tab: logs
     "Boreholes (one to four)": "Vrty (jeden až čtyři)",
     "Depth below the surface [m]": "Hloubka pod terénem [m]",
     "Altitude [m a.s.l.]": "Nadmořská výška [m n. m.]",
@@ -135,8 +183,8 @@ UI_CS = {
     "Create profiles (columns with layer descriptions)": "Vytvořit profily (sloupce s popisem vrstev)",
     "Create sedimentary records (grain size + rock type legend)":
         "Vytvořit sedimentární záznamy (zrnitost + legenda typů hornin)",
-    "Select boreholes in the 'Boreholes' map layer (tab 1: Add boreholes to map).":
-        "Vyberte vrty ve vrstvě 'Boreholes' v mapě (karta 1: Přidat vrty do mapy).",
+    "Select boreholes in the 'Boreholes' map layer (the Data tab: Add boreholes to map).":
+        "Vyberte vrty ve vrstvě 'Boreholes' v mapě (karta Data: Přidat vrty do mapy).",
     "{} boreholes are selected - the first four are used.": "Je vybráno {0} vrtů - použijí se první čtyři.",
     "No borehole": "Žádný vrt",
     "Select at least one borehole with layers.": "Vyberte alespoň jeden vrt s vrstvami.",
@@ -148,20 +196,25 @@ UI_CS = {
     "Fill the lists from the selection in the map": "Naplnit seznamy výběrem z mapy",
     "Choose up to four boreholes in one of two ways:\n1) in the lists below - pick each borehole by its name;\n2) in the map - select points of the 'Boreholes' layer with a QGIS selection tool and press the button: the selected boreholes are filled into the lists.":
         "Vyberte až čtyři vrty jedním ze dvou způsobů:\n1) v seznamech níže - vyberte každý vrt podle názvu;\n2) v mapě - vyberte body vrstvy 'Boreholes' nástrojem výběru QGIS a stiskněte tlačítko: vybrané vrty se doplní do seznamů.",
-    "There is no point layer 'Boreholes' with a 'name' column in the project. Add the boreholes to the map first (tab 1: Add boreholes to map).":
-        "V projektu není bodová vrstva 'Boreholes' se sloupcem 'name'. Nejdříve přidejte vrty do mapy (karta 1: Přidat vrty do mapy).",
+    "There is no point layer 'Boreholes' with a 'name' column in the project. Add the boreholes to the map first (the Data tab: Add boreholes to map).":
+        "V projektu není bodová vrstva 'Boreholes' se sloupcem 'name'. Nejdříve přidejte vrty do mapy (karta Data: Přidat vrty do mapy).",
     "Nothing is selected in the map. Select points of the 'Boreholes' layer with a QGIS selection tool (Select Features by Rectangle / by Value), then press this button again.":
         "V mapě není nic vybráno. Vyberte body vrstvy 'Boreholes' nástrojem výběru QGIS (Vybrat objekty obdélníkem / podle hodnoty) a stiskněte tlačítko znovu.",
     "The selected points are not boreholes of the loaded data (their 'name' does not match). Press Load data again after changing the files.":
         "Vybrané body nejsou vrty z načtených dat (jejich 'name' nesouhlasí). Po změně souborů stiskněte znovu Načíst data.",
     "Borehole logs: {} borehole(s) taken from the map selection.": "Profily vrtů: z výběru v mapě převzato vrtů: {0}.",
 
-    # ---- tab 4: 2D section
+    # ---- the 2D section tab: 2D section
     "Draw section line on map": "Nakreslit čáru řezu v mapě",
     "Use selected line feature (active layer)": "Použít vybraný liniový objekt (aktivní vrstva)",
     "Clear section line": "Smazat čáru řezu",
     "No section line defined.": "Čára řezu není zadána.",
     "Section line": "Čára řezu",
+    "Section line and corridor": "Čára řezu a koridor",
+    "Geometry and projection": "Geometrie a projekce",
+    "Appearance and labels": "Vzhled a popisky",
+    "There is no layer with points (boreholes) in the QGIS project. Add the boreholes to the map now?": "V projektu QGIS není žádná vrstva s body (vrty). Přidat vrty do mapy nyní?",
+    "There is no layer with points (boreholes) in the QGIS project. Load the data and add the boreholes to the map first (the Data tab).": "V projektu QGIS není žádná vrstva s body (vrty). Nejdříve načtěte data a přidejte vrty do mapy (karta Data).",
     "Left-click = vertex, right-click = finish, Esc = cancel": "Levé tlačítko = vrchol, pravé = dokončit, Esc = zrušit",
     "Section line: {} vertices, length {} m": "Čára řezu: {0} vrcholů, délka {1} m",
     " m": " m",
@@ -271,7 +324,7 @@ UI_CS = {
     "Hide all": "Skrýt vše",
     "Show all": "Zobrazit vše",
     "Invert selection": "Invertovat výběr",
-    # ---- tab 6: settings
+    # ---- the Settings tab: settings
     "Language": "Jazyk",
     "Language of the plugin": "Jazyk pluginu",
     "The language of the plugin windows and of the 3D viewer. It is remembered for the next start of QGIS. Windows that are already open keep their language until they are opened again.":
@@ -310,7 +363,7 @@ UI_CS = {
     "Invert vertical rotation": "Invertovat svislé otáčení",
     "Label size": "Velikost popisků",
 
-    # ---- tab 5: 3D
+    # ---- the 3D model tab: 3D
     "Output and 3D viewer": "Výstup a 3D prohlížeč",
     "The model is created for the viewer chosen here: the plugin's own viewer (WebGL, in the web browser) or the native QGIS 3D Map View with the 3D layers of the model. The model is created only for the viewer chosen here and opens in it automatically.":
         "Model se vytvoří pro zde zvolený prohlížeč: vlastní prohlížeč pluginu (WebGL, ve webovém prohlížeči) nebo nativní 3D pohled QGIS s 3D vrstvami modelu. Model se vytvoří jen pro zvolený prohlížeč a v něm se automaticky otevře.",
@@ -613,13 +666,56 @@ UI_CS = {
     "switched off in the settings - pure Python is used": "vypnuto v nastavení - používá se čistý Python",
     "installed but it could not be imported - pure Python is used": "nainstalováno, ale nešlo ho načíst - používá se čistý Python",
     "Use the optional libraries when they are available (NumPy, SciPy, ...)": "Používat volitelné knihovny, když jsou k dispozici (NumPy, SciPy, ...)",
-    "NumPy is part of QGIS; SciPy, shapely and trimesh are used when they are installed. They speed up the full model, the cutting of many sections, the checking of the solids and the tie-lines; the result is the same. Without them, or when this is off, the plugin calculates in pure Python (tab 6 shows which library is used).": "NumPy je součástí QGIS; SciPy, shapely a trimesh se použijí, když jsou nainstalované. Zrychlují plný model, řezání mnoha řezů, kontrolu těles a tie-lines; výsledek je stejný. Bez nich, nebo když je volba vypnutá, plugin počítá v čistém Pythonu (karta 6 ukazuje, která knihovna se používá).",
+    "NumPy is part of QGIS; SciPy, shapely and trimesh are used when they are installed. They speed up the full model, the cutting of many sections, the checking of the solids and the tie-lines; the result is the same. Without them, or when this is off, the plugin calculates in pure Python (the Settings tab shows which library is used).": "NumPy je součástí QGIS; SciPy, shapely a trimesh se použijí, když jsou nainstalované. Zrychlují plný model, řezání mnoha řezů, kontrolu těles a tie-lines; výsledek je stejný. Bez nich, nebo když je volba vypnutá, plugin počítá v čistém Pythonu (karta Nastavení ukazuje, která knihovna se používá).",
     "Check the geometry of the solids before exporting or cutting a model": "Zkontrolovat geometrii těles před exportem nebo řezáním modelu",
     "Looks for open surfaces, degenerate faces, flipped faces, overlaps and gaps between neighbouring solids and shows a warning; the solids can be repaired (close vertices welded, holes capped, faces turned outwards).": "Hledá otevřené plochy, degenerované plochy, obrácené plochy, překryvy a mezery mezi sousedními tělesy a zobrazí upozornění; tělesa lze opravit (sloučit blízké vrcholy, zavřít díry, otočit plochy ven).",
 }
 
 
 VIEWER_CS = {
+    "Cut the model with a section line and show the 2D section here or in QGIS": "Rozřízne model linií řezu a zobrazí 2D řez zde nebo v QGISu",
+    "Section": "Řez",
+    "Show": "Zobrazit",
+    "in this viewer": "v tomto prohlížeči",
+    "in QGIS (a window of the 2D section)": "v QGISu (okno 2D řezu)",
+    "Vertical exaggeration": "Převýšení",
+    "Show section": "Zobrazit řez",
+    "Send to QGIS": "Poslat do QGISu",
+    "Save SVG": "Uložit SVG",
+    "The sections are those of the panel 2D sections (Prepared 2D sections, or the current line of Create 2D section). The model is cut in QGIS; showing it here needs the connection to QGIS.":
+        "Řezy jsou ty z panelu 2D řezy (Připravené 2D řezy nebo aktuální linie z Vytvořit 2D řez). Model se řeže v QGISu; zobrazení zde vyžaduje spojení s QGISem.",
+    "Current line (Create 2D section)": "Aktuální linie (Vytvořit 2D řez)",
+    "(no section - define a line in the panel 2D sections)": "(žádný řez - nadefinujte linii v panelu 2D řezy)",
+    "Define a line first.": "Nejdřív nadefinujte linii.",
+    "Select a section.": "Vyberte řez.",
+    "The connection to QGIS is not available - use Download section file in the panel 2D sections.": "Spojení s QGISem není k dispozici - použijte Stáhnout soubor řezu v panelu 2D řezy.",
+    "QGIS is cutting the model...": "QGIS řeže model...",
+    "The section is drawn from the cut of the model (names of the rocks are in the legend).": "Řez je nakreslen z průniku modelu (názvy hornin jsou v legendě).",
+    "length ": "délka ",
+    "distance along the line [m]": "vzdálenost podél linie [m]",
+    "elevation [m a.s.l.]": "nadmořská výška [m n. m.]",
+    "Model and view": "Model a zobrazení",
+    "2D sections": "2D řezy",
+    "Faults and boreholes": "Zlomy a vrty",
+    "Navigation, language and export": "Navigace, jazyk a export",
+    "Open all": "Otevřít vše",
+    "Fold all": "Sbalit vše",
+    "Open all the groups": "Otevře všechny skupiny",
+    "Fold all the groups": "Sbalí všechny skupiny",
+    "Language": "Jazyk",
+    "Texts": "Texty",
+    "The page is built again in the other language (faults, sections and views are kept).": "Stránka se znovu sestaví v druhém jazyce (zlomy, řezy a pohledy zůstanou).",
+    "Filter by name": "Filtr podle názvu",
+    "Shows only the sections whose name contains the text (Check all / none / Invert and the planes buttons act on the shown ones)": "Zobrazí jen řezy, jejichž název obsahuje text (Vybrat vše / nic / Invertovat a tlačítka rovin působí na zobrazené)",
+    "Show all planes": "Zobrazit všechny roviny",
+    "Hide all planes": "Skrýt všechny roviny",
+    "Show the planes of all the listed sections": "Zobrazí roviny všech uvedených řezů",
+    "Hide the planes of all the listed sections": "Skryje roviny všech uvedených řezů",
+    "Table (CSV)": "Tabulka (CSV)",
+    "A table with the start and end coordinates and the elevations of the sections (CSV, for the documentation)": "Tabulka se souřadnicemi začátku a konce a nadmořskými výškami řezů (CSV, pro dokumentaci)",
+    "A table of the visible faults with the coordinates of the corners and the elevations (CSV)": "Tabulka viditelných zlomů se souřadnicemi rohů a nadmořskými výškami (CSV)",
+    "No section matches the filter.": "Filtru neodpovídá žádný řez.",
+    "There is no visible fault.": "Není žádný viditelný zlom.",
     "The wireframe was not exported: the model has {} faces (the limit is {}).":
         "Drátěný model nebyl exportován: model má {0} ploch (limit je {1}).",
     "Only the outlines of the units are drawn.": "Kreslí se jen obrysy jednotek.",
@@ -678,8 +774,8 @@ VIEWER_CS = {
     "Edge style": "Styl hran",
     "Unit outlines": "Obrysy těles",
     "Mesh wireframe": "Drátový model sítě",
-    "Hatching patterns of the lithologies (the patterns chosen in tab 2 of the plugin)":
-        "Šrafy litologií (šrafy zvolené na kartě 2 pluginu)",
+    "Hatching patterns of the lithologies (the patterns chosen in the Lithology tab of the plugin)":
+        "Šrafy litologií (šrafy zvolené na kartě Litologie pluginu)",
     "Lithology textures (hatching)": "Textury litologií (šrafování)",
     "Texture size": "Velikost textury",
     "Pattern strength": "Síla šrafy",
@@ -859,7 +955,7 @@ VIEWER_CS = {
     "Sent. The 2D section opens in QGIS.": "Odesláno. 2D řez se otevře v QGIS.",
     " - or use Download section file.": " - nebo použijte Stáhnout soubor řezu.",
     "QGIS could not be reached (browser or firewall settings?) - use Download section file.": "QGIS se nepodařilo zastihnout (nastavení prohlížeče nebo firewallu?) - použijte Stáhnout soubor řezu.",
-    "File saved. In QGIS: tab 4 2D section, Load section from 3D viewer...": "Soubor uložen. V QGIS: karta 4 2D řez, Načíst řez z 3D vieweru...",
+    "File saved. In QGIS: the 2D section tab, Load section from 3D viewer...": "Soubor uložen. V QGIS: karta 2D řez, Načíst řez z 3D vieweru...",
     "Create 2D section": "Vytvořit 2D řez",
     "Line by": "Linie zadat",
     "Clicks in the scene": "Klikem ve scéně",
@@ -891,7 +987,7 @@ VIEWER_CS = {
     "Remove the last point of the line": "Odebere poslední bod linie",
     "Compass azimuth of the line from A to B (0 = N, 90 = E)": "Azimut linie z A do B (0 = S, 90 = V)",
     "Boreholes closer to the line than this are projected onto the section": "Vrty blíž k linii než tato vzdálenost se promítnou do řezu",
-    "Save the definition to a file; in QGIS, tab 4 2D section: Load section from 3D viewer...": "Uloží definici do souboru; v QGIS, karta 4 2D řez: Načíst řez z 3D vieweru...",
+    "Save the definition to a file; in QGIS, the 2D section tab: Load section from 3D viewer...": "Uloží definici do souboru; v QGIS, karta 2D řez: Načíst řez z 3D vieweru...",
     # ---- 0.29.1: several sections, batch export
     "Show / hide the plane of this section": "Zobrazit / skrýt rovinu tohoto řezu",
     "Send this section to QGIS": "Poslat tento řez do QGIS",
@@ -951,5 +1047,5 @@ VIEWER_CS = {
     "Save all the sections of the list to a JSON file": "Uloží všechny řezy seznamu do souboru JSON",
     "Add the sections of a JSON file to the list": "Přidá do seznamu řezy ze souboru JSON",
     "Cut the model in QGIS for every section with the second box ticked": "Vyřízne model v QGIS pro každý řez se zaškrtnutým druhým políčkem",
-    "Save the checked sections to a file; in QGIS, tab 4 2D section: Load section from 3D viewer...": "Uloží zaškrtnuté řezy do souboru; v QGIS, karta 4 2D řez: Načíst řez z 3D vieweru...",
+    "Save the checked sections to a file; in QGIS, the 2D section tab: Load section from 3D viewer...": "Uloží zaškrtnuté řezy do souboru; v QGIS, karta 2D řez: Načíst řez z 3D vieweru...",
 }

@@ -117,13 +117,18 @@ class _BridgeHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):                   # no output into the QGIS console
         return
 
+    def _cors(self):
+        """Only the origin that passed _checks() (a file: page has the origin 'null') - never '*'."""
+        self.send_header("Access-Control-Allow-Origin", self.headers.get("Origin") or "null")
+        self.send_header("Vary", "Origin")
+
     def _reply(self, code, obj=None):
         body = json.dumps(obj if obj is not None else {}).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Access-Control-Allow-Origin", "*")        # the page comes from a file (origin "null")
+        self._cors()
         self.end_headers()
         self.wfile.write(body)
 
@@ -146,7 +151,7 @@ class _BridgeHandler(http.server.BaseHTTPRequestHandler):
         if bad:
             return self._reply(bad[0], {"error": bad[1]})
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self._cors()
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.send_header("Access-Control-Allow-Private-Network", "true")
@@ -165,9 +170,19 @@ class _BridgeHandler(http.server.BaseHTTPRequestHandler):
         bad = self._checks()
         if bad:
             return self._reply(bad[0], {"error": bad[1]})
+        slots = self.server.bridge.slots                  # 0.30.11: at most a few requests at a time
+        if not slots.acquire(blocking=False):
+            return self._reply(429, {"error": "Too many requests at once - try again."})
+        try:
+            self._post()
+        finally:
+            slots.release()
+
+    def _post(self):
         path = urlsplit(self.path).path
-        if path not in ("/api/create-section", "/api/create-sections"):
+        if path not in ("/api/create-section", "/api/create-sections", "/api/preview-section"):
             return self._reply(404, {"error": "Unknown address."})
+        preview = path.endswith("preview-section")          # 0.30.4: the cut comes back to the viewer
         batch = path.endswith("sections")           # 0.29.1: the checked sections of the list of the viewer
         try:
             size = int(self.headers.get("Content-Length", ""))
@@ -182,6 +197,13 @@ class _BridgeHandler(http.server.BaseHTTPRequestHandler):
             req = viewer3d.parse_sections_json(raw) if batch else viewer3d.parse_section_json(raw)
         except ValueError as e:
             return self._reply(400, {"error": str(e)})
+        if preview:
+            holder = {"event": threading.Event(), "result": None}
+            self.server.bridge.preview_requested.emit(req, holder)      # computed in the main thread of QGIS
+            if not holder["event"].wait(120):
+                return self._reply(504, {"error": "QGIS did not answer in time."})
+            res = holder["result"] or {"error": "No answer."}
+            return self._reply(400 if "error" in res else 200, res)
         signal = self.server.bridge.received_batch if batch else self.server.bridge.received
         signal.emit(req)                            # queued to the main thread of QGIS
         self._reply(202, {"ok": True})
@@ -194,12 +216,14 @@ class SectionBridge(QObject):
     (viewer3d.validate_section_request)."""
     received = pyqtSignal(object)
     received_batch = pyqtSignal(object)         # the checked sections of the list (0.29.1)
+    preview_requested = pyqtSignal(object, object)     # (definition, holder): the cut shown in the viewer (0.30.4)
     MAX_TOKENS = 8
 
     def __init__(self):
         super().__init__()
         self._tokens = []
         self._lock = threading.Lock()
+        self.slots = threading.BoundedSemaphore(4)       # concurrent POST requests (each one holds a thread)
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _BridgeHandler)
         self.server.daemon_threads = True
         self.server.bridge = self

@@ -144,11 +144,16 @@ def _newell(pts):
 def _tri_ok(p, t, nrm):
     """True when the triangle t of the polygon p has the same orientation as the polygon
     (a triangle on the other side - or a zero one - means a diagonal outside a concave quad)."""
+    return _tri_side(p, t, nrm) > 0.0
+
+
+def _tri_side(p, t, nrm):
+    """The signed orientation of the triangle t of the polygon p against the normal nrm (> 0: the same side)."""
     a, b, c = (p[k] for k in t)
     ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
     vx, vy, vz = c[0] - a[0], c[1] - a[1], c[2] - a[2]
     cx, cy, cz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
-    return cx * nrm[0] + cy * nrm[1] + cz * nrm[2] > 0.0
+    return cx * nrm[0] + cy * nrm[1] + cz * nrm[2]
 
 
 def triangulate_face(ring, verts):
@@ -192,19 +197,22 @@ def triangulate_face(ring, verts):
         # it is split along the shorter diagonal; a zero-area quad gives no triangles at all.
         if max(abs(nrm[0]), abs(nrm[1]), abs(nrm[2])) < 1e-12:
             return []
+        # 0.30.11: the diagonal whose worse triangle lies least against the normal (a twisted NON-convex quad
+        # must not get the outer diagonal); equal quality -> the shorter one
+        q02 = min(_tri_side(p, (0, 1, 2), nrm), _tri_side(p, (0, 2, 3), nrm))
+        q13 = min(_tri_side(p, (1, 2, 3), nrm), _tri_side(p, (1, 3, 0), nrm))
         d02 = sum((p[0][t] - p[2][t]) ** 2 for t in range(3))
         d13 = sum((p[1][t] - p[3][t]) ** 2 for t in range(3))
-        if d02 <= d13:
+        scale = max(abs(q02), abs(q13), 1e-300)
+        if abs(q02 - q13) <= 1e-9 * scale:
+            use02 = d02 <= d13
+        else:
+            use02 = q02 > q13
+        if use02:
             return [(r[0], r[1], r[2]), (r[0], r[2], r[3])]
         return [(r[1], r[2], r[3]), (r[1], r[3], r[0])]
     pts = [xyz(k) for k in range(n)]
-    nx = ny = nz = 0.0                          # Newell normal
-    for k in range(n):
-        x1, y1, z1 = pts[k]
-        x2, y2, z2 = pts[(k + 1) % n]
-        nx += (y1 - y2) * (z1 + z2)
-        ny += (z1 - z2) * (x1 + x2)
-        nz += (x1 - x2) * (y1 + y2)
+    nx, ny, nz = _newell(pts)                   # Newell normal
     ax, ay, az = abs(nx), abs(ny), abs(nz)
     if max(ax, ay, az) < 1e-12:
         return []
@@ -639,7 +647,8 @@ def _edges_note(edge_mode, edges, nfaces, bundle):
 
 
 def build_scene(models, colors, boreholes=None, title="3D model", edges=True,
-                progress=None, textures=None, defaults=None, smooth=True, i18n=None, hidden=None):
+                progress=None, textures=None, defaults=None, smooth=True, i18n=None, hidden=None,
+                i18n_cs=None, lang="en"):
     """models: [(group name, [(faces, litho)])] with faces = rings of (x, y, z) map coordinates.
     colors: litho -> QColor / '#rrggbb'.  boreholes: core.Borehole objects (traces + labels).
     textures: {litho: (pattern code, PNG bytes of a square tile - black pattern on a transparent
@@ -747,6 +756,8 @@ def build_scene(models, colors, boreholes=None, title="3D model", edges=True,
         "edges_note": _edges_note(edge_mode, edges, nfaces, i18n),
         "defaults": clean_defaults(defaults),
         "i18n": clean_i18n(i18n),
+        "i18n_cs": clean_i18n(i18n_cs),       # always there: the language can be switched in the viewer (0.30.3)
+        "lang": lang if lang in ("en", "cs") else "en",
         "hidden": [str(h) for h in (hidden or [])][:5000],
         "zmin": zmin, "zmax": zmax,
     }
@@ -895,16 +906,55 @@ def validate_section_request(obj):
     return out
 
 
+def preview_payload(cut, boreholes):
+    """The answer of the bridge to a preview request (0.30.4): the polygons of the cut {"ring": [[d, z]], "lit"},
+    the length and the elevation range, and the boreholes [{"name", "d", "layers": [[z_top, z_bottom, lit]]}] (d =
+    distance along the line).  Raises ValueError when the cut is too big for the viewer."""
+    polys, n = [], 0
+    zs = []
+    for ring, lit, _age in cut["polys"]:
+        n += len(ring)
+        if n > MAX_PREVIEW_POINTS:
+            raise ValueError("The section is too detailed for the preview in the viewer - send it to QGIS.")
+        polys.append({"ring": [[round(d, 2), round(z, 2)] for d, z in ring], "lit": str(lit)})
+        zs.extend(z for _d, z in ring)
+    bhs = []
+    for b in boreholes[:500]:
+        lay = [[round(a, 2), round(c, 2), str(lit)] for a, c, lit in b["layers"][:500]]
+        zs.extend(v for row in lay for v in row[:2])
+        bhs.append({"name": str(b["name"])[:80], "d": round(b["d"], 2), "layers": lay})
+    if not zs:
+        raise ValueError("The plane does not cut the model: nothing to show.")
+    return {"length": round(float(cut["length"]), 2), "zmin": min(zs), "zmax": max(zs), "polys": polys,
+            "boreholes": bhs, "open": int(cut.get("open", 0))}
+
+
+def _read_regular(path, limit, too_large):
+    """The bytes of a regular file (at most limit), checked on the OPEN file (no swap between the check and the
+    read); a pipe or a device does not block the opening."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(path, flags)
+    except IsADirectoryError as e:
+        raise ValueError("This is not a regular file.") from e
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("This is not a regular file.")
+        if st.st_size > limit:
+            raise ValueError(too_large)
+        with os.fdopen(fd, "rb") as fh:
+            fd = None
+            return fh.read(limit + 1)
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
 def load_section_file(path):
     """Read and check a *.section3d.json file (the fallback of the bridge): a regular file of at most 5 MB, UTF-8,
     a valid definition.  Raises ValueError / OSError with a message for the user."""
-    st = os.stat(path)
-    if not stat.S_ISREG(st.st_mode):
-        raise ValueError("This is not a regular file.")
-    if st.st_size > MAX_SECTION_BYTES:
-        raise ValueError("The section file is too large (more than 5 MB).")
-    with open(path, "rb") as fh:
-        raw = fh.read(MAX_SECTION_BYTES + 1)
+    raw = _read_regular(path, MAX_SECTION_BYTES, "The section file is too large (more than 5 MB).")
     return parse_section_json(raw)
 
 
@@ -925,6 +975,7 @@ SECTIONS_SCHEMA = "borehole_sections.sections3d"
 SECTIONS_FILE_SUFFIX = ".sections3d.json"
 MAX_SECTIONS = 100               # sections in one batch
 MAX_BATCH_BYTES = 8 * 1024 * 1024
+MAX_PREVIEW_POINTS = 400_000                 # points of the polygons sent back to the viewer for the preview
 SECTION_OUTPUTS = ("windows", "files")
 
 
@@ -978,13 +1029,7 @@ def parse_sections_json(raw):
 def load_sections_file(path):
     """Read and check a *.sections3d.json (a list) or *.section3d.json (one section) file: a regular file of at most
     8 MB, UTF-8.  Raises ValueError / OSError with a message for the user."""
-    st = os.stat(path)
-    if not stat.S_ISREG(st.st_mode):
-        raise ValueError("This is not a regular file.")
-    if st.st_size > MAX_BATCH_BYTES:
-        raise ValueError("The section file is too large (more than 8 MB).")
-    with open(path, "rb") as fh:
-        raw = fh.read(MAX_BATCH_BYTES + 1)
+    raw = _read_regular(path, MAX_BATCH_BYTES, "The section file is too large (more than 8 MB).")
     return parse_sections_json(raw)
 
 

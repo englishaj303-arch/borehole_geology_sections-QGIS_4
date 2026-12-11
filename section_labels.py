@@ -55,6 +55,24 @@ def format_scale(n):
     return f"1 : {int(round(n)):,}".replace(",", " ") if n and n > 0 else ""
 
 
+# paper formats of the sheet preview (0.30.3): key -> (name, width mm, height mm)
+SHEETS = {"a4l": ("A4 landscape", 297.0, 210.0), "a4p": ("A4 portrait", 210.0, 297.0),
+          "a3l": ("A3 landscape", 420.0, 297.0), "a3p": ("A3 portrait", 297.0, 420.0)}
+
+
+def sheet_size_mm(key):
+    """(width, height) in mm of a sheet key of SHEETS; ValueError for anything else."""
+    if key not in SHEETS:
+        raise ValueError(f"unknown sheet: {key!r}")
+    return SHEETS[key][1], SHEETS[key][2]
+
+
+def fits_sheet(key, w_mm, h_mm, margin=10.0):
+    """Does a drawing of w x h mm fit the sheet with a margin on every side?"""
+    sw, sh = sheet_size_mm(key)
+    return w_mm <= sw - 2 * margin and h_mm <= sh - 2 * margin
+
+
 def section_size_mm(span, z_range, h_scale, vexag):
     """(width, height) of the drawing area of a section on paper, in millimetres."""
     w = span * 1000.0 / h_scale
@@ -130,7 +148,10 @@ def declutter_labels(items, fixed=(), bounds=None, pad=1.5):
             if best_cost is None or cost < best_cost:
                 best, best_cost = (cx, cy), cost
         if best is None:                               # every candidate is outside the bounds
-            best, best_cost = (it["x"], it["y"]), 1.0
+            # a label that must be shown is pulled inside the page (0.30.12), not left outside of it
+            best = (min(max(it["x"], bounds[0]), max(bounds[0], bounds[2] - it["w"])),
+                    min(max(it["y"], bounds[1]), max(bounds[1], bounds[3] - it["h"])))
+            best_cost = 1.0
         if best_cost and it.get("optional"):
             continue
         out[it["key"]] = best
@@ -198,7 +219,33 @@ def _rect_in(cx, cy, w, h, rings):
     hw, hh = w / 2, h / 2
     pts = ((cx - hw, cy - hh), (cx + hw, cy - hh), (cx + hw, cy + hh), (cx - hw, cy + hh),
            (cx, cy - hh), (cx, cy + hh), (cx - hw, cy), (cx + hw, cy))
-    return all(_inside(p, rings) for p in pts)
+    if not all(_inside(p, rings) for p in pts):
+        return False
+    # 0.30.11: a narrow tongue, a hole or a notch can reach into the rectangle between the tested points, so no
+    # edge of any ring may cross the inside of the rectangle (a hair smaller, the outline may touch it)
+    e = 1e-6 * (w + h)
+    box = (cx - hw + e, cy - hh + e, cx + hw - e, cy + hh - e)
+    return not any(_segment_in_box(a, b, box) for ring in rings for a, b in zip(ring, ring[1:] + ring[:1]))
+
+
+def _segment_in_box(a, b, box):
+    """Does the segment a-b pass through the inside of the rectangle box = (x0, y0, x1, y1)? (Liang-Barsky)"""
+    (x0, y0, x1, y1) = box
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    t0, t1 = 0.0, 1.0
+    for p, q in ((-dx, a[0] - x0), (dx, x1 - a[0]), (-dy, a[1] - y0), (dy, y1 - a[1])):
+        if p == 0:
+            if q < 0:
+                return False
+        else:
+            t = q / p
+            if p < 0:
+                t0 = max(t0, t)
+            else:
+                t1 = min(t1, t)
+            if t0 > t1:
+                return False
+    return True
 
 
 def ring_area(ring):

@@ -20,13 +20,17 @@ the data and the edits after every change, so a Regenerate keeps them.
 
 from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtGui import QColor, QKeySequence, QPainterPath, QPen, QPolygonF, QShortcut
-from qgis.PyQt.QtCore import QPointF
+from qgis.PyQt.QtCore import QPointF, QTimer
 from qgis.PyQt.QtWidgets import (
     QAbstractButton, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QDoubleSpinBox, QFileDialog, QFormLayout, QGraphicsPathItem, QGraphicsView, QGridLayout,
     QGroupBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QToolButton,
     QVBoxLayout,
 )
+
+import contextlib
+import os
+import tempfile
 
 from . import core
 from .i18n import tr
@@ -58,6 +62,11 @@ class SectionEditor(QGroupBox):
         self.drag = None
         self.sel_link = None
         self._tmp = []                   # temporary graphics (preview, selection) of the scene
+        self._autosave_key = _edits.autosave_key([(p.bh.name, p.dist) for p in proj])
+        self._restore_timer = QTimer(self)                # unsaved edits of an earlier session (0.30.3);
+        self._restore_timer.setSingleShot(True)           # the timer dies with the editor (0.30.12)
+        self._restore_timer.timeout.connect(self.offer_restore)
+        self._restore_timer.start(400)
         self._box_cache = {}             # bounding boxes of the polygons for the hit tests (see _boxes)
 
         lay = QVBoxLayout(self)
@@ -159,6 +168,10 @@ class SectionEditor(QGroupBox):
     @property
     def geo(self):
         return getattr(self.viewer.scene, "geo", None) or {}
+
+    def _ky(self):
+        """px per metre of the vertical axis (never zero: a drag must not divide by it)."""
+        return self.geo.get("ky") or 1.0
 
     def tool_active(self):
         return self.tool != "pan" and self.isEnabled()
@@ -302,6 +315,7 @@ class SectionEditor(QGroupBox):
         """Apply a changed copy of the edits: rebuild the section, remember it for Undo."""
         if not self.history.commit(new, self._rebuild):      # not drawable, or a rebuild is running
             return False
+        self._autosave()
         self._refresh()
         if message:
             self._say(message)
@@ -314,6 +328,50 @@ class SectionEditor(QGroupBox):
         self._refresh()
         if ok:
             self._say(message)
+
+    # --- autosave: the edits survive a crash or a closed window until they are saved to a file
+    @staticmethod
+    def _autosave_dir():
+        base = ""
+        with contextlib.suppress(ImportError, RuntimeError, AttributeError):
+            from qgis.core import QgsApplication
+            base = QgsApplication.qgisSettingsDirPath()
+        if isinstance(base, str) and base:
+            return os.path.join(base, "borehole_sections_autosave")
+        uid = os.getuid() if hasattr(os, "getuid") else "user"
+        return os.path.join(tempfile.gettempdir(), f"borehole_sections_autosave_{uid}")
+
+    def _autosave(self):
+        folder = self._autosave_dir()
+        try:
+            if self.state.is_empty():
+                _edits.autosave_clear(folder, self._autosave_key)
+            else:
+                _edits.autosave_write(folder, self._autosave_key, self.state.to_json())
+        except (OSError, ValueError) as e:
+            core.log_warning(f"Autosave of the section edits: {e}")
+
+    def offer_restore(self):
+        """Ask whether the autosaved edits of this section (found from an earlier session) are to be restored."""
+        try:
+            if not self.state.is_empty() or not self.viewer.isVisible():
+                return
+            text = _edits.autosave_read(self._autosave_dir(), self._autosave_key)
+            if text is None:
+                return
+            new = _edits.SectionEdits.from_json(text)
+            if new.is_empty():
+                return
+            if QMessageBox.question(self.viewer, "Unsaved edits",
+                                    f"{new.count()} unsaved edit(s) of this section were found (the window was "
+                                    "closed or QGIS ended before they were saved). Restore them?"
+                                    ) != QMessageBox.StandardButton.Yes:
+                _edits.autosave_clear(self._autosave_dir(), self._autosave_key)
+                return
+            self.sel = None
+            self._commit(new, f"{new.count()} edit(s) restored.")
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError) as e:
+            core.log_warning(f"Restoring the section edits: {e}")
 
     def undo(self):
         if self.isEnabled() and self.pos > 0:
@@ -346,6 +404,7 @@ class SectionEditor(QGroupBox):
         except (OSError, ValueError) as e:
             QMessageBox.warning(self.viewer, "Save edits", f"Could not write the file:\n{e}")
             return
+        _edits.autosave_clear(self._autosave_dir(), self._autosave_key)        # they are in a file now
         self._say(f"{self.state.count()} edit(s) saved.")
 
     def load_edits(self):
@@ -461,12 +520,12 @@ class SectionEditor(QGroupBox):
         d["item"].setPath(path)
         if abs(d["dy"] - d.get("said", 1e30)) >= 1.0 / self._scale() or "said" not in d:
             d["said"] = d["dy"]              # the status text only when the shift changed by about a pixel
-            self._say(f"Boundary {d['la']} / {d['lb']}: {-d['dy'] / self.geo['ky']:+.2f} m "
+            self._say(f"Boundary {d['la']} / {d['lb']}: {-d['dy'] / self._ky():+.2f} m "
                       "(release to apply, right button cancels)")
 
     def _release_shift(self, p):
         d = self.drag
-        dz = -d["dy"] / self.geo["ky"]
+        dz = -d["dy"] / self._ky()
         if abs(d["dy"]) < 1.0 / self._scale() or abs(dz) < 1e-3:
             self._clear_tmp()
             self._highlight_selected_only()
@@ -665,7 +724,7 @@ class SectionEditor(QGroupBox):
 
     def _move_addlens(self, p):
         p1 = self.drag["p1"]
-        ky = self.geo["ky"]
+        ky = self._ky()
         pts = _edits.lens_outline(p1, (p.x(), p.y()), self._lens_thick * ky)
         path = QPainterPath()
         path.addPolygon(QPolygonF([QPointF(x, y) for x, y in pts]))

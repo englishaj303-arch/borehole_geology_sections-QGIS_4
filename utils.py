@@ -1,5 +1,7 @@
 """Small pure helpers of the plugin (no QGIS, no Qt - they are tested without QGIS, see tests/)."""
 import contextlib
+import csv
+import io
 import os
 import tempfile
 
@@ -29,9 +31,34 @@ def atomic_open(path, encoding="utf-8"):
         fd, tmp = tempfile.mkstemp(prefix=".export_", suffix=".tmp", dir=os.path.dirname(os.path.abspath(path)))
         with os.fdopen(fd, "w", encoding=encoding, newline="\n") as f:
             yield f
+        with contextlib.suppress(OSError):          # mkstemp makes 0600: keep the mode of the old file, else 0644
+            os.chmod(tmp, (os.stat(path).st_mode & 0o7777) if os.path.exists(path) else 0o644)
         os.replace(tmp, path)
         tmp = None
     finally:
         if tmp:
             with contextlib.suppress(OSError):
                 os.remove(tmp)
+
+
+def csv_cell(value):
+    """A table cell as text; a text that a spreadsheet would take for a formula gets a leading apostrophe."""
+    text = "" if value is None else str(value)
+    if text[:1] in ("\t", "\r") or text.lstrip()[:1] in ("=", "+", "-", "@"):       # also " =cmd" and a tab first
+        return "'" + text
+    return text
+
+
+def csv_text(rows):
+    """Rows -> CSV text (; separated, as Excel in the Czech locale expects it)."""
+    buf = io.StringIO()
+    wr = csv.writer(buf, delimiter=";", lineterminator="\r\n")
+    for row in rows:
+        wr.writerow([csv_cell(c) if isinstance(c, str) else c for c in row])
+    return buf.getvalue()
+
+
+def write_csv(path, rows):
+    """Write the rows to a CSV file (UTF-8 with BOM) that appears only when it is complete."""
+    with atomic_open(path, encoding="utf-8-sig") as f:
+        f.write(csv_text(rows))

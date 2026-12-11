@@ -1748,7 +1748,12 @@ def _clip_strip(ring, lo, hi):
         return out
 
     def at(limit):
-        return lambda q, p: (limit, q[1] + (p[1] - q[1]) * (limit - q[0]) / (p[0] - q[0]))
+        def cut(q, p):
+            dx = p[0] - q[0]
+            if abs(dx) < 1e-12:                     # (practically) vertical edge: nothing to interpolate
+                return (limit, q[1])
+            return (limit, q[1] + (p[1] - q[1]) * (limit - q[0]) / dx)
+        return cut
     if min(p[0] for p in ring) >= lo and max(p[0] for p in ring) <= hi:
         return ring
     ring = clip(ring, lambda p: p[0] >= lo, at(lo))
@@ -1883,6 +1888,98 @@ def section_polygons(models, line, source=None, hidden=(), progress=True, index=
                     hit = True
         crossed += 1 if hit else 0
     return {"polys": polys, "length": segs[-1][4] + segs[-1][5], "open": open_n, "solids": crossed}
+
+
+def _chaikin_open(pts, iterations):
+    """Corner cutting of an open polyline; the two end points stay where they are."""
+    for _ in range(iterations):
+        if len(pts) < 3:
+            break
+        out = [pts[0]]
+        for a, b in zip(pts, pts[1:]):
+            out.append((0.75 * a[0] + 0.25 * b[0], 0.75 * a[1] + 0.25 * b[1]))
+            out.append((0.25 * a[0] + 0.75 * b[0], 0.25 * a[1] + 0.75 * b[1]))
+        out.append(pts[-1])
+        pts = out
+    return pts
+
+
+def _chaikin_closed(pts, iterations):
+    for _ in range(iterations):
+        out = []
+        for a, b in zip(pts, pts[1:] + pts[:1]):
+            out.append((0.75 * a[0] + 0.25 * b[0], 0.75 * a[1] + 0.25 * b[1]))
+            out.append((0.25 * a[0] + 0.75 * b[0], 0.25 * a[1] + 0.75 * b[1]))
+        pts = out
+    return pts
+
+
+def _sharp(a, b, c, limit=70.0):
+    """True when the outline turns by more than `limit` degrees in b (a real corner: it is kept, not rounded)."""
+    ux, uz, vx, vz = b[0] - a[0], b[1] - a[1], c[0] - b[0], c[1] - b[1]
+    n = math.hypot(ux, uz) * math.hypot(vx, vz)
+    return n > 0 and (ux * vx + uz * vz) / n < math.cos(math.radians(limit))
+
+
+def smooth_rings(rings, iterations=2):
+    """Round the facets of the outlines cut out of a 3D model (0.30.8).  The outlines of neighbouring polygons share
+    their boundaries, so a boundary is smoothed once and in the same way for both: the points where the set of
+    polygons along the outline changes (junctions, ends of a shared boundary) stay fixed and the stretches between
+    them are rounded by corner cutting (Chaikin), so no gap or overlap appears.  rings: [[(d, z), ...]] -> the same."""
+    if iterations <= 0:
+        return [list(r) for r in rings]
+
+    def key(p):
+        return (round(p[0], 4), round(p[1], 4))
+
+    clean = []
+    for r in rings:
+        pts = [(float(a), float(b)) for a, b in r]
+        if len(pts) > 1 and key(pts[0]) == key(pts[-1]):
+            pts = pts[:-1]
+        clean.append(pts)
+    users = {}                                        # undirected edge -> the outlines that have it
+    for n, pts in enumerate(clean):
+        if len(pts) < 3:
+            continue
+        for a, b in zip(pts, pts[1:] + pts[:1]):
+            ka, kb = key(a), key(b)
+            users.setdefault((ka, kb) if ka <= kb else (kb, ka), set()).add(n)
+    out = []
+    for pts in clean:
+        m = len(pts)
+        if m < 4:
+            out.append(pts)
+            continue
+        keys = [key(p) for p in pts]
+
+        def edge_users(i, j, keys=keys):
+            ka, kb = keys[i], keys[j]
+            return users.get((ka, kb) if ka <= kb else (kb, ka), ())
+        fixed = [i for i in range(m) if edge_users(i - 1, i) != edge_users(i, (i + 1) % m)
+                 or _sharp(pts[i - 1], pts[i], pts[(i + 1) % m])]
+        if not fixed:
+            out.append(_chaikin_closed(pts, iterations))
+            continue
+        res = []
+        for a in range(len(fixed)):
+            i, j = fixed[a], fixed[(a + 1) % len(fixed)]
+            arc = [pts[i]]
+            k = i
+            while k != j:
+                k = (k + 1) % m
+                arc.append(pts[k])
+            if len(fixed) == 1:
+                arc = pts[i:] + pts[:i] + [pts[i]]
+            res.extend(_chaikin_open(arc, iterations)[:-1])
+        out.append(res)
+    return out
+
+
+def smooth_polys(polys, iterations=2):
+    """smooth_rings for the (ring, litho, age) entries of section_polygons()['polys']."""
+    rings = smooth_rings([p[0] for p in polys], iterations)
+    return [(r, p[1], p[2]) for r, p in zip(rings, polys)]
 
 
 def section_polygons_batch(models, requests, progress=True):

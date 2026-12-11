@@ -51,7 +51,8 @@ def build_mesh(models, colors, center=False, progress=None):
                         hi[a] = max(hi[a], p[a])
     shift = (0.0, 0.0, 0.0)
     if center and lo[0] <= hi[0]:
-        shift = tuple(round((lo[a] + hi[a]) / 2.0, 2) for a in range(3))
+        # X and Y only (like the 3D viewer): the coordinates are ~1e6 m, the elevations stay real metres a.s.l.
+        shift = (round((lo[0] + hi[0]) / 2.0, 2), round((lo[1] + hi[1]) / 2.0, 2), 0.0)
     index = {}
     verts = []
     objects = []
@@ -162,23 +163,37 @@ def _put(f, *pairs):
         f.write(f"{code}\n{value}\n")
 
 
-def write_dxf(path, models, colors, center=False, progress=None):
+def write_dxf(path, models, colors, center=False, crs_text="", progress=None):
     """Write an ASCII DXF (R12, 3DFACE entities, one layer per lithology / model).  Returns (triangles, layers)."""
     mesh = build_mesh(models, colors, center, progress)
     verts = mesh["verts"]
     ntri = 0
+    layers, taken = [], set()                       # 31 characters at most: unique names after the cut (0.30.11)
+    for o in mesh["objects"]:
+        base, k = o["name"][:31], 2
+        name = base
+        while name in taken:
+            tail = f"_{k}"
+            name, k = base[:31 - len(tail)] + tail, k + 1
+        taken.add(name)
+        layers.append(name)
     with utils.atomic_open(path) as f:
+        _put(f, (999, "Borehole Geology Sections - 3D model export (Z is up, units: metres)"))
+        if crs_text:
+            _put(f, (999, f"coordinate system: {crs_text}"))
+        if any(mesh["shift"]):
+            _put(f, (999, "the model was moved: add %.2f %.2f %.2f to X Y Z for the original coordinates"
+                     % mesh["shift"]))
         _put(f, (0, "SECTION"), (2, "HEADER"), (9, "$ACADVER"), (1, "AC1009"), (0, "ENDSEC"))
         _put(f, (0, "SECTION"), (2, "TABLES"))
         _put(f, (0, "TABLE"), (2, "LTYPE"), (70, 1),
              (0, "LTYPE"), (2, "CONTINUOUS"), (70, 0), (3, "Solid line"), (72, 65), (73, 0), (40, "0.0"),
              (0, "ENDTAB"))
         _put(f, (0, "TABLE"), (2, "LAYER"), (70, len(mesh["objects"])))
-        for o in mesh["objects"]:
-            _put(f, (0, "LAYER"), (2, o["name"][:31]), (70, 0), (62, nearest_aci(o["color"])), (6, "CONTINUOUS"))
+        for o, layer in zip(mesh["objects"], layers):
+            _put(f, (0, "LAYER"), (2, layer), (70, 0), (62, nearest_aci(o["color"])), (6, "CONTINUOUS"))
         _put(f, (0, "ENDTAB"), (0, "ENDSEC"), (0, "SECTION"), (2, "ENTITIES"))
-        for o in mesh["objects"]:
-            layer = o["name"][:31]
+        for o, layer in zip(mesh["objects"], layers):
             for tri in o["tris"]:
                 a, b, c = verts[tri[0]], verts[tri[1]], verts[tri[2]]
                 _put(f, (0, "3DFACE"), (8, layer))

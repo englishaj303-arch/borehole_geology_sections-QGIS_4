@@ -21,6 +21,7 @@ import json
 import math
 import os
 import shutil
+import stat
 import tempfile
 from dataclasses import dataclass, field
 
@@ -56,6 +57,65 @@ def write_text_atomic(path, text):
             with contextlib.suppress(OSError):
                 os.remove(tmp)
         raise
+
+
+# ------------------------------------------------------------------ autosave of the edits (0.30.3)
+AUTOSAVE_DAYS = 30
+
+
+def autosave_key(items):
+    """A short key of one section: items = [(borehole name, station along the line)] -> 24 hex characters."""
+    import hashlib
+    text = "|".join(f"{n}:{d:.1f}" for n, d in items)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:24]
+
+
+def autosave_path(folder, key):
+    return os.path.join(folder, f"edits_{key}.json")
+
+
+def _check_private_folder(folder):
+    """POSIX (0.30.11): the autosave folder must be a real directory (no symlink) of this user and closed to
+    others - in a shared temp directory somebody else could have made it first.  Raises OSError."""
+    if not hasattr(os, "getuid"):
+        return
+    st = os.lstat(folder)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+        raise OSError(f"{folder} is not a private folder of this user")
+
+
+def autosave_write(folder, key, text):
+    """Keep the unsaved edits of a section in `folder` (created private); old files are removed."""
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    _check_private_folder(folder)
+    write_text_atomic(autosave_path(folder, key), text)
+    import time
+    limit = time.time() - AUTOSAVE_DAYS * 86400
+    for name in os.listdir(folder):
+        full = os.path.join(folder, name)
+        if name.startswith("edits_") and name.endswith(".json"):
+            with contextlib.suppress(OSError):
+                if os.path.getmtime(full) < limit:
+                    os.remove(full)
+
+
+def autosave_read(folder, key):
+    """The autosaved edits (text), or None when there are none or the file is not usable."""
+    path = autosave_path(folder, key)
+    if not os.path.isfile(path):
+        return None
+    try:
+        _check_private_folder(folder)
+        text = read_edit_file(path)
+        SectionEdits.from_json(text)               # damaged files are not offered
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return text
+
+
+def autosave_clear(folder, key):
+    with contextlib.suppress(OSError):
+        os.remove(autosave_path(folder, key))
 
 
 class EditHistory:
@@ -214,7 +274,7 @@ class SectionEdits:
             raise ValueError("not a section edit file")
 
         def num(v, name):
-            if isinstance(v, bool) or not isinstance(v, (int, float, str)):
+            if isinstance(v, bool) or not isinstance(v, (int, float)):        # no "1e5" or " 12.5 " strings
                 raise ValueError(f"'{name}' is not a number")
             x = float(v)
             if not math.isfinite(x) or abs(x) > MAX_COORD:

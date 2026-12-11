@@ -724,6 +724,19 @@ def _convert_to_work_crs(bhs, raw_line, src, src_id, warnings):
 MAX_ISSUES_PER_BOREHOLE = 5       # overlaps / gaps listed for one borehole (the rest is only counted)
 
 
+MAX_WARNINGS = 2000           # a damaged CSV file with hundreds of thousands of lines must not fill the memory
+
+
+class _Warnings(list):
+    """The warnings of the loader: after MAX_WARNINGS one more line says that the rest was left out."""
+
+    def append(self, msg):
+        if len(self) < MAX_WARNINGS:
+            super().append(msg)
+        elif len(self) == MAX_WARNINGS:
+            super().append(f"... further warnings omitted (limit {MAX_WARNINGS} reached)")
+
+
 def build_boreholes(h1, r1, m1, h2, r2, m2, crs_key="sjtsk", utm_zone=None, utm_south=False):
     """m1: dict name,x,y,z,depth[,azimuth,dip] -> column index (-1 = none).
     m2: dict name,top,bottom,litho[,strat] -> column index (-1 = none).
@@ -752,8 +765,9 @@ def build_boreholes(h1, r1, m1, h2, r2, m2, crs_key="sjtsk", utm_zone=None, utm_
     for key in ("name", "top", "bottom", "litho"):
         if m2.get(key, -1) < 0:
             raise ValueError(f"Layers file: no column selected for '{key}'.")
-    warnings, bhs, bad_strat = [], {}, set()
+    warnings, bhs, bad_strat = _Warnings(), {}, set()
     n_unsigned = 0                     # S-JTSK rows written without the minus sign (it is added)
+    n_swapped = 0                      # S-JTSK rows with |X| < |Y| (the columns are probably swapped)
     n_cut = 0                          # names cut to MAX_NAME_LEN
     az_idx = m1.get("azimuth", -1)
     dip_idx = m1.get("dip", -1)
@@ -847,6 +861,8 @@ def build_boreholes(h1, r1, m1, h2, r2, m2, crs_key="sjtsk", utm_zone=None, utm_
             if qx > 0 or qy > 0:
                 n_unsigned += 1
             qx, qy = -abs(qx), -abs(qy)       # both are negative everywhere in EPSG:5514
+            if abs(sx) < abs(sy):             # in the Czech Republic and Slovakia |X| (930-1350 thousand) > |Y|
+                n_swapped += 1
         else:
             qx, qy = sx, sy                   # kept as in the file (converted below if not metric)
         if name in bhs:
@@ -941,6 +957,10 @@ def build_boreholes(h1, r1, m1, h2, r2, m2, crs_key="sjtsk", utm_zone=None, utm_
     if n_cut:
         warnings.append(f"{n_cut} borehole or lithology name(s) longer than {MAX_NAME_LEN} "
                         "characters were cut")
+    if n_swapped:
+        warnings.append(f"S-JTSK: {n_swapped} borehole(s) have |X| smaller than |Y|; in the Czech Republic and "
+                        "Slovakia |X| (about 0.93-1.35 million) is always larger than |Y| - the columns X and Y "
+                        "are probably swapped")
     if n_unsigned:
         warnings.append(f"S-JTSK: the minus sign was added to the coordinates of {n_unsigned} "
                         "borehole(s) written without it (EPSG:5514 has negative coordinates)")
@@ -1219,6 +1239,23 @@ def project_boreholes(points, boreholes, max_offset, min_gap=0.0):
                                  signed_offset(sp, b.x, b.y), signed_offset(sp, bx, by), path=path_fn))
     out.sort(key=lambda p: p.dist)
     return drop_close_boreholes(out, min_gap)
+
+
+def classify_corridor(points, boreholes, max_offset, min_gap=0.0, dash_tol=0.0):
+    """What the section line takes from the map (0.30.3): {"used": [bh], "dashed": [bh], "dropped": [bh]} - `used`
+    are drawn in the section on the line, `dashed` are used but farther from the line than dash_tol (dashed outline),
+    `dropped` are inside the corridor but left out because another borehole is closer than min_gap."""
+    every = project_boreholes(points, boreholes, max_offset, 0.0)
+    kept = {id(p.bh) for p in drop_close_boreholes(every, min_gap)}
+    used, dashed, dropped = [], [], []
+    for p in every:
+        if id(p.bh) not in kept:
+            dropped.append(p.bh)
+        elif p.offset > dash_tol:
+            dashed.append(p.bh)
+        else:
+            used.append(p.bh)
+    return {"used": used, "dashed": dashed, "dropped": dropped}
 
 
 def _nice_step(span, target=8):
@@ -2189,8 +2226,8 @@ def age_boundary_lines(items, offset=1.5):
             minus = [(mx - nx * off, my - ny * off) for _k, mx, my, nx, ny in todo]
             hit_p = points_in_polygon(plus, items[j][0])
             hit_m = points_in_polygon(minus, items[j][0])
-            for e, a, c in zip(todo, hit_p, hit_m):
-                if a or c:
+            for e, hit_plus, hit_minus in zip(todo, hit_p, hit_m):
+                if hit_plus or hit_minus:
                     flags[e[0]] = True
         if not any(flags):
             continue
@@ -2715,7 +2752,7 @@ def hatch_brush(code, color=None):
 # label level "full" / "compact" / "minimal" (used when labels are on) and the common opacity of the fill of the
 # layers and of their hatching (1 = opaque, the hatching keeps its slightly lighter 0.85 relative to it).
 LABEL_LEVELS = ("full", "compact", "minimal")
-SECTION_STYLE = {"label_level": "full", "alpha": 1.0, "hscale": 0, "unit_labels": True,
+SECTION_STYLE = {"label_level": "full", "alpha": 1.0, "hscale": 0, "unit_labels": False,
                  "legend_present": True, "declutter": True}
 
 
@@ -2730,7 +2767,7 @@ def set_section_style(label_level="full", alpha=1.0, hscale=0, unit_labels=True,
     except (TypeError, ValueError):
         hs = 0.0
     SECTION_STYLE["hscale"] = hs if math.isfinite(hs) and 1 <= hs <= _sl.MAX_SCALE else 0
-    SECTION_STYLE["unit_labels"] = bool(unit_labels)
+    SECTION_STYLE["unit_labels"] = False         # 0.30.4: the names of the units are only in the legend
     SECTION_STYLE["legend_present"] = bool(legend_present)
     SECTION_STYLE["declutter"] = bool(declutter)
     try:
@@ -2774,10 +2811,11 @@ def _place_section_labels(text, all_texts, movable, shapes, colors, patterns, co
             xs = [p[0] for p in rings[0]]
             n_rep = max(1, min(4, int((max(xs) - min(xs)) // (w8 * 6 + 1)) + 1))
             spots, size = [], 8
-            for size in (8, 7, 6):
-                sc = size / 8.0
+            for pt_size in (8, 7, 6):
+                sc = pt_size / 8.0
                 spots = _sl.polygon_label_spots(rings, w8 * sc + 3, h8 * sc + 1, taken, n_rep,
                                                 max(150.0, w8 * 5), 300)
+                size = pt_size
                 if spots:
                     break
             if spots:
@@ -2940,7 +2978,7 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
             hatch_items.append(h)
 
     # correlation polygons
-    polys, meta, info, missing = [], [], {}, 0
+    polys, flines, meta, info, missing = [], [], [], {}, 0
     shapes = []
     ext_polys, ext_meta = [], []
     # ext["correlate"] (0.29.2): the polygons are correlated from the boreholes of the corridor (links, faults between
@@ -2963,7 +3001,7 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
                     (curvature, roundness, bool(use_dip), bool(transitions), bedrock_dip, bool(merge_same)))
         hit = poly_cache.get(ckey) if poly_cache is not None else None
         if ext_model:
-            hit = (ext_polys, [], {"meta": ext_meta})      # already cut out of the 3D model
+            polys, flines, info = ext_polys, [], {"meta": ext_meta}      # already cut out of the 3D model
         elif hit is None:
             info = {}
             polys, flines = correlation_polygons(proj, LAY, X, Y, cw, curvature, roundness,

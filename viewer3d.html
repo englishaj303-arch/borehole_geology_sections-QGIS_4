@@ -55,6 +55,33 @@ legend::before{content:"\25BE\00a0"}                      /* a section folds awa
 fieldset.closed>legend::before{content:"\25B8\00a0"}
 fieldset.closed{padding-bottom:3px}
 fieldset.closed>:not(legend){display:none}
+.grp{margin:0 0 7px}
+.grph{display:flex;align-items:center;gap:6px;padding:5px 9px;border:1px solid var(--line);border-radius:6px 6px 0 0;background:var(--box);
+  font-weight:700;font-size:12.5px;cursor:pointer;user-select:none}
+.grph::before{content:"\25BE";font-size:11px;opacity:.8}
+.grp.closed>.grph{border-radius:6px}
+.grp.closed>.grph::before{content:"\25B8"}
+.grph:hover{border-color:var(--accent)}
+.grpb{border:1px solid var(--line);border-top:0;border-radius:0 0 6px 6px;padding:7px 6px 1px}
+.grpb>fieldset:last-child{margin-bottom:6px}
+.grpb fieldset{min-width:0;box-sizing:border-box}
+.grpb .row{flex-wrap:wrap}
+.grpb .row input[type=text]{min-width:90px}
+.grp.closed>.grpb{display:none}
+#grpbar{display:flex;gap:4px;margin:0 0 6px}
+#grpbar button{flex:1;font-size:11px;padding:1px 4px}
+#viewtabs{position:absolute;right:92px;top:8px;z-index:5;display:flex;gap:0;border:1px solid var(--line);border-radius:6px;overflow:hidden;background:var(--panel)}
+#viewtabs button{border:0;border-radius:0;padding:4px 12px;font-weight:600}
+#viewtabs button.on{background:#1565c0;color:#fff}
+#secview{position:absolute;inset:0;z-index:4;display:none;flex-direction:column;gap:6px;padding:46px 12px 10px;background:var(--bg,#e8e8e8);overflow:auto}
+#secview.on{display:flex}
+#secview .svbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}
+#secview .svbar label{display:flex;align-items:center;gap:5px}
+#secview .svbar input[type=number]{width:70px;background:var(--box);border:1px solid var(--line);border-radius:4px;padding:1px 4px}
+#svmsg{min-height:1.3em;font-size:12px}
+#svmsg.ok{color:#2b8a3e}#svmsg.err{color:#c92a2a}
+#svbox{flex:1;min-height:200px;overflow:auto;background:#fff;border:1px solid var(--line);border-radius:6px;color:#222}
+#svbox svg{display:block}
 button,select,input{font:inherit;color:inherit}
 button{background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:2px 8px;cursor:pointer}
 button:hover{border-color:var(--accent);color:var(--accent)}
@@ -127,12 +154,26 @@ canvas.picking{cursor:crosshair}
     <div id="legend"></div>
     <div id="status"></div>
     <div id="err"></div>
+    <div id="viewtabs" role="tablist"><button id="tab3d" class="on" role="tab">3D model</button><button id="tab2d" role="tab" title="Cut the model with a section line and show the 2D section here or in QGIS">2D sections</button></div>
+    <div id="secview">
+      <div class="svbar">
+        <label>Section <select id="svsec"></select></label>
+        <label>Show <select id="svdest"><option value="here">in this viewer</option><option value="qgis">in QGIS (a window of the 2D section)</option></select></label>
+        <label id="svvexl">Vertical exaggeration <input id="svvex" type="number" min="0.1" max="50" step="0.5" value="1"></label>
+        <button id="svgo">Show section</button><button id="svsvg" disabled>Save SVG</button>
+      </div>
+      <div id="svmsg"></div>
+      <div id="svbox"><svg id="svout" xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg></div>
+      <div class="hint">The sections are those of the panel 2D sections (Prepared 2D sections, or the current line of Create 2D section). The model is cut in QGIS; showing it here needs the connection to QGIS.</div>
+    </div>
     <button id="ptoggle" title="Show / hide the side panel">Panel &#9656;</button>
   </div>
   <div id="split" title="Drag to change the width of the panel"></div>
   <aside id="side">
     <div id="title">3D model</div>
 
+<div id="grpbar"><button id="gall" title="Open all the groups">Open all</button><button id="gnone" title="Fold all the groups">Fold all</button></div>
+    <div class="grp" data-g="model"><div class="grph" tabindex="0" role="button">Model and view</div><div class="grpb">
     <fieldset id="gfs"><legend>Models</legend><div id="groups"></div></fieldset>
 
     <fieldset><legend>View</legend>
@@ -154,7 +195,7 @@ canvas.picking{cursor:crosshair}
       <div class="row" id="edgerow"><label for="edgek" title="Unit outlines: only the borders of the bodies and their sharp bends. Mesh wireframe: every edge of the faces.">Edge style</label>
         <select id="edgek"><option value="unit">Unit outlines</option><option value="all">Mesh wireframe</option></select></div>
       <div class="hint" id="edgenote" style="display:none"></div>
-      <label class="chk" id="texrow" title="Hatching patterns of the lithologies (the patterns chosen in tab 2 of the plugin)"><input type="checkbox" id="tex"> Lithology textures (hatching)</label>
+      <label class="chk" id="texrow" title="Hatching patterns of the lithologies (the patterns chosen in the Lithology tab of the plugin)"><input type="checkbox" id="tex"> Lithology textures (hatching)</label>
       <div class="row" id="texsrow"><label for="texs">Texture size</label><input id="texs" type="range" min="20" max="400" step="5" value="100"><span class="val" id="texsv">100%</span></div>
       <div class="row" id="texprow"><label for="texp">Pattern strength</label><input id="texp" type="range" min="0" max="100" step="1" value="90"><span class="val" id="texpv"></span></div>
       <div class="row" id="texfrow"><label for="texf" title="Soft fill: the colour under the pattern is made paler (or darker for light lines), so dense patterns stay readable on strong colours">Pattern display</label>
@@ -183,6 +224,9 @@ canvas.picking{cursor:crosshair}
       <div class="hint">The slider changes the selected layers (all layers when nothing is selected). A layer with an opacity under 100 % has its value in blue.</div>
     </fieldset>
 
+</div></div>
+
+    <div class="grp closed" data-g="sections"><div class="grph" tabindex="0" role="button">2D sections</div><div class="grpb">
     <fieldset class="closed"><legend>Section plane (cut)</legend>
       <div class="row"><label for="cax">Cut along</label>
         <select id="cax"><option value="-1">Off</option><option value="0">X (east - west)</option>
@@ -218,13 +262,15 @@ canvas.picking{cursor:crosshair}
       <label class="chk"><input type="checkbox" id="sshow" checked> Preview in the scene (plane, corridor, boreholes)</label>
       <label class="chk"><input type="checkbox" id="scutl" checked> Show the intersections with the bodies</label>
       <div id="sinfo"></div>
-      <div class="btns"><button id="ssend" title="Cut the model in QGIS and open the 2D section there">Send section to QGIS</button><button id="sfile" title="Save the definition to a file; in QGIS, tab 4 2D section: Load section from 3D viewer...">Download section file</button></div>
+      <div class="btns"><button id="ssend" title="Cut the model in QGIS and open the 2D section there">Send section to QGIS</button><button id="sfile" title="Save the definition to a file; in QGIS, the 2D section tab: Load section from 3D viewer...">Download section file</button></div>
       <div id="smsg"></div>
       <div class="hint">The line is drawn on the model: A is the start of the section (left side), B the end. The section is cut in QGIS from the same 3D model, with the colours and the vertical scale of this window; the boreholes in the corridor are projected onto it and the visible faults are added as lines. Hidden layers are left out.</div>
     </fieldset>
 
     <fieldset class="closed" id="mfs"><legend>Prepared 2D sections</legend>
-      <div class="fl" id="mlist"></div>
+      <div class="row"><input id="mlfilter" type="text" class="wideinp" maxlength="60" placeholder="Filter by name" autocomplete="off" title="Shows only the sections whose name contains the text (Check all / none / Invert and the planes buttons act on the shown ones)"></div>
+      <div class="fl" id="mlist" style="max-height:220px"></div>
+      <div class="btns"><button id="mlshow" title="Show the planes of all the listed sections">Show all planes</button><button id="mlhide" title="Hide the planes of all the listed sections">Hide all planes</button></div>
       <div class="btns"><button id="mladd" title="Add the line defined in Create 2D section to the list">Add current</button><button id="mlupd" title="Replace the selected section by the line and the settings of Create 2D section">Update</button><button id="mlren" title="Give the selected section the name from the Name box of Create 2D section">Rename</button><button id="mldel">Delete</button></div>
       <div class="btns"><button id="mlall">Check all</button><button id="mlnone">Check none</button><button id="mlinv">Invert</button></div>
       <div class="hint">Eye: show the plane in the scene &middot; second box: send to QGIS &middot; click a row: load it into Create 2D section (Update / Rename change it).</div>
@@ -236,18 +282,22 @@ canvas.picking{cursor:crosshair}
       <div class="row" id="mllenrow" style="display:none"><label for="mllen">Length</label><input id="mllen" type="number" min="1" step="any"><span class="val">m</span></div>
       <div class="hint" id="mlinfo"></div>
       <div class="btns"><button id="mlgen" title="Make the series from the line of Create 2D section and add it to the list">Create series</button></div>
-      <div class="btns"><button id="mlexp" title="Save all the sections of the list to a JSON file">Export list</button><button id="mlimp" title="Add the sections of a JSON file to the list">Import list</button></div>
+      <div class="btns"><button id="mlexp" title="Save all the sections of the list to a JSON file">Export list</button><button id="mlimp" title="Add the sections of a JSON file to the list">Import list</button><button id="mlcsv" title="A table with the start and end coordinates and the elevations of the sections (CSV, for the documentation)">Table (CSV)</button></div>
       <input id="mlfile" type="file" accept=".json,application/json" hidden>
       <div class="row"><label for="mlout">In QGIS</label>
         <select id="mlout"><option value="windows">Separate section windows</option><option value="files">Files (PNG / SVG / PDF)</option></select></div>
       <label class="chk"><input type="checkbox" id="mlties" checked> Mark the crossings of the sections (tie-lines)</label>
-      <div class="btns"><button id="mlsend" title="Cut the model in QGIS for every section with the second box ticked">Send checked sections to QGIS</button><button id="mldl" title="Save the checked sections to a file; in QGIS, tab 4 2D section: Load section from 3D viewer...">Download checked sections</button></div>
+      <div class="btns"><button id="mlsend" title="Cut the model in QGIS for every section with the second box ticked">Send checked sections to QGIS</button><button id="mldl" title="Save the checked sections to a file; in QGIS, the 2D section tab: Load section from 3D viewer...">Download checked sections</button></div>
       <div id="mlmsg"></div>
       <div class="hint">A series is made from the line of Create 2D section. Parallel: offsets from - to (positive = to the left of A&rarr;B). Across: sections at right angles to the line, every spacing metres from A (from - to are stations along the line), each of the given length and centred on the line.</div>
     </fieldset>
 
+</div></div>
+
+    <div class="grp closed" data-g="faultsbh"><div class="grph" tabindex="0" role="button">Faults and boreholes</div><div class="grpb">
     <fieldset id="ffs" class="closed"><legend>Faults</legend>
       <div class="fl" id="flist"></div>
+      <div class="btns"><button id="flcsv" title="A table of the visible faults with the coordinates of the corners and the elevations (CSV)">Table (CSV)</button></div>
       <div class="btns"><button id="fadd">Add fault</button><button id="fdup">Duplicate</button><button id="fdel">Delete</button></div>
       <div class="btns"><button id="fexp" title="Save the faults to a JSON file (they are lost when the page is closed)">Export faults</button><button id="fimp" title="Add the faults of a JSON file">Import faults</button></div>
       <input id="ffile" type="file" accept=".json,application/json" hidden>
@@ -293,6 +343,9 @@ canvas.picking{cursor:crosshair}
       <div class="hint">Click a borehole to highlight its trace; double-click to focus the camera on it. With many boreholes the names that would overlap are hidden.</div>
     </fieldset>
 
+</div></div>
+
+    <div class="grp closed" data-g="nav"><div class="grph" tabindex="0" role="button">Navigation, language and export</div><div class="grpb">
     <fieldset class="closed"><legend>Navigation</legend>
       <div class="row"><label for="sens" title="Multiplies the speed of rotating, panning and zooming">Sensitivity</label><input id="sens" type="range" min="20" max="300" step="5" value="100"><span class="val" id="sensv"></span></div>
       <label class="chk"><input type="checkbox" id="invy"> Invert vertical rotation</label>
@@ -312,11 +365,18 @@ canvas.picking{cursor:crosshair}
       <div class="hint">Views are remembered in this web browser for this model.</div>
     </fieldset>
 
+    <fieldset class="closed"><legend>Language</legend>
+      <div class="row"><label for="langsel">Texts</label>
+        <select id="langsel"><option value="en">English</option><option value="cs">Čeština</option></select></div>
+      <div class="hint">The page is built again in the other language (faults, sections and views are kept).</div>
+    </fieldset>
+
     <fieldset class="closed"><legend>Export</legend>
       <div class="btns" style="margin-top:2px"><button id="shot">Save PNG</button></div>
       <div class="hint">Left button: rotate &middot; right button / Shift: pan &middot; wheel: zoom &middot;
         double-click: centre on the point &middot; F: fit, T: top (more keys: see Navigation).</div>
     </fieldset>
+    </div></div>
   </aside>
 </div>
 <script>
@@ -329,7 +389,11 @@ const SCENE = /*SCENE_JSON*/null;
 const S = SCENE;
 const ORG = (S && S.origin) || [0, 0, 0];
 const $ = id => document.getElementById(id);
-const I18N = (S && S.i18n && typeof S.i18n === 'object') ? S.i18n : {};      // texts of another language (English: empty)
+const LANG_KEY = '__borehole_lang__';
+const CSB = (S && S.i18n_cs && typeof S.i18n_cs === 'object') ? S.i18n_cs : null;      // the Czech texts (always in the file)
+let LANG = (S && S.lang) || 'en';
+try { const sv = localStorage.getItem(LANG_KEY); if (CSB && (sv === 'en' || sv === 'cs')) LANG = sv; } catch (e) { /* the language of the plugin */ }
+const I18N = CSB ? (LANG === 'cs' ? CSB : {}) : ((S && S.i18n && typeof S.i18n === 'object') ? S.i18n : {});      // texts of another language (English: empty)
 function T(s) { return Object.prototype.hasOwnProperty.call(I18N, s) ? I18N[s] : s; }
 (function translatePage() {
   if (!Object.keys(I18N).length) return;
@@ -363,13 +427,14 @@ canvas.addEventListener('webglcontextlost', ev => {
 });
 // After the browser restores the context all buffers, textures and shaders are empty: the page is
 // built again from its own data; the faults the user added are carried over in sessionStorage.
-canvas.addEventListener('webglcontextrestored', () => {
+function keepAndReload() {
   // sessionStorage (this tab and this file only), not window.name, which would follow the tab to other sites
   try { sessionStorage.setItem(FAULT_KEEP, JSON.stringify(window.__getFaults ? window.__getFaults() : [])); } catch (e) { /* the faults of the file are kept */ }
   try { sessionStorage.setItem('__borehole_secs__:', JSON.stringify(window.__getSecs ? window.__getSecs() : [])); } catch (e) { /* the list is lost with the page */ }
   try { sessionStorage.setItem('__borehole_views__:', JSON.stringify(window.__getViews ? window.__getViews() : [])); } catch (e) { /* the views are also in localStorage */ }
   location.reload();
-});
+}
+canvas.addEventListener('webglcontextrestored', keepAndReload);
 $('title').textContent = S.title || '3D model';
 document.title = (S.title || '3D model') + T(' - Borehole Geology');
 
@@ -584,7 +649,7 @@ const meshes = S.meshes.map((m, i) => {
 });
 for (let a = 0; a < 3; a++) if (!isFinite(bmin[a])) { bmin[a] = 0; bmax[a] = 1; }
 const traces = S.boreholes || [];
-for (const t of traces) for (let k = 0; k < t.pts.length; k += 3) for (let a = 0; a < 3; a++) {
+for (const t of traces) for (let k = 0; k + 2 < t.pts.length; k += 3) for (let a = 0; a < 3; a++) {
   const v = t.pts[k + a]; if (v < bmin[a]) bmin[a] = v; if (v > bmax[a]) bmax[a] = v;
 }
 const sizeX = bmax[0] - bmin[0], sizeY = bmax[1] - bmin[1], sizeZ = Math.max(bmax[2] - bmin[2], 1e-3);
@@ -1190,7 +1255,7 @@ document.addEventListener('keydown', e => {
   else if (k === 'b' || k === 'B') setView(0, -1.5);
   else if (k >= '1' && k <= '6' && k !== '2') { const v = VIEWS[['iso', 'top', 'S', 'E', 'N', 'W'][+k - 1]]; setView(v[0], v[1]); }
   else if (k === '[' || k === 'Backspace') backView();
-  else if (k === 'Escape') { setSel([]); selectBh(-1); if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); }
+  else if (k === 'Escape') { if (typeof sec !== 'undefined' && sec.pick) return; setSel([]); selectBh(-1); if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); }
   else if (k === '+' || k === '=' || k === '-' || k === '_') {
     cam.dist = Math.max(radius() * 0.02, Math.min(radius() * 60, cam.dist * ((k === '+' || k === '=') ? 0.85 : 1.18))); dirty();
   } else if (arrow && e.shiftKey) {
@@ -1296,6 +1361,22 @@ document.querySelectorAll('#side fieldset > legend').forEach(lg => {      // fol
   lg.tabIndex = 0; lg.onclick = flip;
   lg.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flip(); } };
 });
+// groups of the side panel (open / folded, remembered in this web browser)
+(function () {
+  const KEY = '__borehole_panel_groups__';
+  let saved = {}; try { saved = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch (e) { saved = {}; }
+  const grps = Array.from(document.querySelectorAll('#side .grp'));
+  const store = () => { const o = {}; grps.forEach(g => { o[g.dataset.g] = !g.classList.contains('closed'); }); try { localStorage.setItem(KEY, JSON.stringify(o)); } catch (e) { /* not remembered */ } };
+  grps.forEach(g => {
+    if (typeof saved[g.dataset.g] === 'boolean') g.classList.toggle('closed', !saved[g.dataset.g]);
+    const h = g.querySelector('.grph'), flip = () => { g.classList.toggle('closed'); store(); };
+    h.onclick = flip; h.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flip(); } };
+  });
+  $('gall').onclick = () => { grps.forEach(g => g.classList.remove('closed')); store(); };
+  $('gnone').onclick = () => { grps.forEach(g => g.classList.add('closed')); store(); };
+  const ls = $('langsel'); ls.value = LANG === 'cs' ? 'cs' : 'en'; ls.disabled = !CSB;
+  ls.onchange = () => { try { localStorage.setItem(LANG_KEY, ls.value); } catch (e) { /* the choice is lost */ } keepAndReload(); };
+})();
 (S.groups || []).forEach(g => {
   const l = document.createElement('label'); l.className = 'chk';
   const c = document.createElement('input'); c.type = 'checkbox'; c.checked = true;
@@ -1476,7 +1557,7 @@ function surfaceZ(x, y) {                     // highest model point above (x, y
     }
   }
   const z = isFinite(best) ? best : nz;
-  if (surfCache.size >= 2000) surfCache.clear();     // dragging a fault would otherwise fill it endlessly
+  if (surfCache.size >= 2000) surfCache.delete(surfCache.keys().next().value);   // the oldest goes (dragging a fault would otherwise fill it)
   surfCache.set(key, z); return z;
 }
 function faultGeom(f) {
@@ -1592,7 +1673,7 @@ function toForm() {
   const bh = f.mode === 'bh';
   $('fbh').style.display = bh ? '' : 'none'; $('fxy').style.display = bh ? 'none' : '';
   $('fdq').style.display = bh ? '' : 'none';
-  $('fatopl').textContent = bh ? 'Top at ground level (between the boreholes)' : 'Top at the model surface (terrain)';
+  $('fatopl').textContent = bh ? T('Top at ground level (between the boreholes)') : T('Top at the model surface (terrain)');
   $('ftop').disabled = f.autoTop; $('fdep').disabled = f.toBottom;
   refreshDerived();
 }
@@ -1983,7 +2064,7 @@ $('sfile').onclick = () => {
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
   a.download = (d.name.replace(/[^\w\-]+/g, '_') || 'section') + '.section3d.json';
   document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
-  secMsg(T('File saved. In QGIS: tab 4 2D section, Load section from 3D viewer...'), 'ok');
+  secMsg(T('File saved. In QGIS: the 2D section tab, Load section from 3D viewer...'), 'ok');
 };
 function drawSectionPreview() {
   const g = sec.gl; if (!g || !$('sshow').checked) return;
@@ -2037,9 +2118,10 @@ function mlAdd(name, def, vis, chk) {
   lab.textContent = s.name; lab.style.color = s.color; secs.push(s); return s;
 }
 function mlLength(s) { return secLength(s.def.line); }
+const mlShown = () => { const q = ($('mlfilter').value || '').trim().toLowerCase(); return q ? secs.filter(s => s.name.toLowerCase().includes(q)) : secs; };
 function mlList() {
   const box = $('mlist'); box.textContent = '';
-  secs.forEach(s => {
+  mlShown().forEach(s => {
     const row = document.createElement('div'); row.className = 'fi' + (s.id === secCur ? ' sel' : '') + (s.vis ? '' : ' off');
     const ey = document.createElement('input'); ey.type = 'checkbox'; ey.className = 'ey'; ey.checked = s.vis; ey.title = T('Show / hide the plane of this section');
     ey.onclick = e => e.stopPropagation(); ey.onchange = () => { s.vis = ey.checked; mlList(); dirty(); };
@@ -2050,6 +2132,7 @@ function mlList() {
     const ds = document.createElement('span'); ds.className = 'ds'; ds.textContent = Math.round(mlLength(s)) + ' m';
     row.append(ey, mk, sw, nm, ds); row.onclick = () => mlSelect(s.id); box.appendChild(row);
   });
+  if (secs.length && !mlShown().length) { const h = document.createElement('div'); h.className = 'hint'; h.style.padding = '2px 6px'; h.textContent = T('No section matches the filter.'); box.appendChild(h); }
   if (!secs.length) { const h = document.createElement('div'); h.className = 'hint'; h.style.padding = '2px 6px'; h.textContent = T('No sections yet - define a line and press “Add current”.'); box.appendChild(h); }
   mlCount();
 }
@@ -2087,9 +2170,126 @@ $('mldel').onclick = () => {
   const i = secs.findIndex(s => s.id === secCur); if (i < 0) { mlMsg(T('Select a section of the list first.'), 'err'); return; }
   mlFree(secs[i]); secs[i].lab.remove(); secs.splice(i, 1); secCur = null; mlMsg(''); mlList(); dirty();
 };
-$('mlall').onclick = () => { secs.forEach(s => s.chk = true); mlList(); };
-$('mlnone').onclick = () => { secs.forEach(s => s.chk = false); mlList(); };
-$('mlinv').onclick = () => { secs.forEach(s => s.chk = !s.chk); mlList(); };
+$('mlall').onclick = () => { mlShown().forEach(s => s.chk = true); mlList(); };
+$('mlnone').onclick = () => { mlShown().forEach(s => s.chk = false); mlList(); };
+$('mlinv').onclick = () => { mlShown().forEach(s => s.chk = !s.chk); mlList(); };
+$('mlshow').onclick = () => { mlShown().forEach(s => s.vis = true); mlList(); dirty(); };
+$('mlhide').onclick = () => { mlShown().forEach(s => s.vis = false); mlList(); dirty(); };
+$('mlfilter').oninput = () => mlList();
+// tables for the documentation (CSV, ; separated, UTF-8 with BOM; absolute coordinates and elevations in metres)
+function csvCell(v) { let t = String(v == null ? '' : v); if (/^[=+\-@]/.test(t)) t = "'" + t; return /[;"\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; }
+function csvSave(rows, fname) {
+  const blob = new Blob(['\ufeff' + rows.map(r => r.map(csvCell).join(';')).join('\r\n') + '\r\n'], {type: 'text/csv;charset=utf-8'});
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = fname;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+}
+const r2 = v => Math.round(v * 100) / 100;
+$('mlcsv').onclick = () => {
+  if (!secs.length) { mlMsg(T('The list is empty.'), 'err'); return; }
+  const rows = [['name', 'length_m', 'x_start', 'y_start', 'x_end', 'y_end', 'z_min', 'z_max', 'corridor_m', 'points']];
+  secs.forEach(s => { const L = s.def.line, a = L[0], b = L[L.length - 1];
+    rows.push([s.name, r2(mlLength(s)), r2(a[0]), r2(a[1]), r2(b[0]), r2(b[1]), r2(bmin[2]), r2(bmax[2]), s.def.buffer, L.length]); });
+  csvSave(rows, 'sections.csv'); mlMsg(T('File saved.'), 'ok');
+};
+$('flcsv').onclick = () => {
+  const fl = secFaultList(); if (!fl.length) { alert(T('There is no visible fault.')); return; }
+  const rows = [['name', 'dip_deg', 'dip_direction_deg', 'x_1', 'y_1', 'z_top_1', 'x_2', 'y_2', 'z_top_2', 'z_bottom_1', 'z_bottom_2']];
+  fl.forEach(f => { const c = f.corners; rows.push([f.name, r2(f.dip), r2(f.dip_direction), r2(c[0][0]), r2(c[0][1]), r2(c[0][2]), r2(c[1][0]), r2(c[1][1]), r2(c[1][2]), r2(c[3][2]), r2(c[2][2])]); });
+  csvSave(rows, 'faults.csv');
+};
+
+// ------------------------------------------------------------------ card "2D sections" (0.30.4): the section is shown
+// here (the model is cut in QGIS and the polygons come back through the bridge) or opened in QGIS
+(function () {
+  const svEsc = t => String(t).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+  const tab3 = $('tab3d'), tab2 = $('tab2d'), view = $('secview');
+  function showTab(two) { view.classList.toggle('on', two); tab2.classList.toggle('on', two); tab3.classList.toggle('on', !two); if (two) svFill(); }
+  tab3.onclick = () => showTab(false); tab2.onclick = () => showTab(true);
+  const msg = (t, k) => { $('svmsg').textContent = t || ''; $('svmsg').className = k || ''; };
+  try { const d = localStorage.getItem('__borehole_sv_dest__'); if (d === 'qgis' || d === 'here') $('svdest').value = d; } catch (e) { /* default */ }
+  function svFill() {
+    const sel = $('svsec'), keep = sel.value; sel.textContent = '';
+    if (secValid()) { const o = document.createElement('option'); o.value = 'cur'; o.textContent = T('Current line (Create 2D section)'); sel.appendChild(o); }
+    secs.forEach(s => { const o = document.createElement('option'); o.value = String(s.id); o.textContent = s.name; sel.appendChild(o); });
+    if (Array.from(sel.options).some(o => o.value === keep)) sel.value = keep;
+    if (!sel.options.length) { const o = document.createElement('option'); o.value = ''; o.textContent = T('(no section - define a line in the panel 2D sections)'); sel.appendChild(o); }
+    $('svvex').value = Math.round(st.zs * 100) / 100;
+    svDest();
+  }
+  function svDest() { const here = $('svdest').value === 'here'; $('svvexl').style.display = here ? '' : 'none'; $('svgo').textContent = here ? T('Show section') : T('Send to QGIS'); }
+  $('svdest').onchange = () => { try { localStorage.setItem('__borehole_sv_dest__', $('svdest').value); } catch (e) { /* not remembered */ } svDest(); };
+  function svDef() {
+    const v = $('svsec').value; if (!v) { msg(T('Define a line first.'), 'err'); return null; }
+    if (v === 'cur') return secCheck() ? secDefinition() : null;
+    const s = secs.find(q => String(q.id) === v); if (!s) { msg(T('Select a section.'), 'err'); return null; }
+    return secDefinitionFor(s.name, s.def, secFaultList(), secLithologies());
+  }
+  function post(path, def, ms) {
+    const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), ms);
+    return fetch('http://127.0.0.1:' + BRIDGE.port + path + '?t=' + encodeURIComponent(BRIDGE.token),
+      {method: 'POST', headers: {'Content-Type': 'text/plain;charset=UTF-8'}, body: JSON.stringify(def), signal: ctl.signal})
+      .then(r => r.json().catch(() => ({})).then(j => ({ok: r.ok, status: r.status, j})))
+      .finally(() => clearTimeout(to));
+  }
+  let busy = false, lastSvg = '', lastName = 'section';
+  $('svgo').onclick = () => {
+    if (busy) return; const def = svDef(); if (!def) return;
+    if (!BRIDGE) { msg(T('The connection to QGIS is not available - use Download section file in the panel 2D sections.'), 'err'); return; }
+    busy = true; $('svgo').disabled = true;
+    if ($('svdest').value === 'qgis') {
+      msg(T('Sending to QGIS...'));
+      post('/api/create-section', def, 10000)
+        .then(r => r.ok ? msg(T('Sent. The 2D section opens in QGIS.'), 'ok') : msg((r.j && r.j.error) || 'HTTP ' + r.status, 'err'))
+        .catch(() => msg(T('QGIS could not be reached (browser or firewall settings?) - use Download section file.'), 'err'))
+        .finally(() => { busy = false; $('svgo').disabled = false; });
+      return;
+    }
+    msg(T('QGIS is cutting the model...'));
+    post('/api/preview-section', def, 130000)
+      .then(r => { if (!r.ok) { msg((r.j && r.j.error) || 'HTTP ' + r.status, 'err'); return; } draw(r.j, def); msg(T('The section is drawn from the cut of the model (names of the rocks are in the legend).'), 'ok'); })
+      .catch(e => { console.error(e); msg(e && e.name === 'TypeError' && /fetch|network|load failed/i.test(e.message) ? T('QGIS could not be reached (browser or firewall settings?) - use Download section file.') : String(e), 'err'); })
+      .finally(() => { busy = false; $('svgo').disabled = false; });
+  };
+  function niceStep(span, n) { const raw = Math.max(span, 1e-9) / n, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    for (const m of [1, 2, 5, 10]) if (raw <= m * mag) return m * mag; return 10 * mag; }
+  function draw(data, def) {
+    const cols = secLithologies().colors, colOf = l => svEsc(cols[l] || '#c8c8c8');
+    const vex = Math.max(0.1, parseFloat($('svvex').value) || 1);
+    const W = Math.max(600, $('svbox').clientWidth - 4), L = 62, R = 190, MT = 44, MB = 48;
+    const pw = W - L - R, len = Math.max(data.length, 1e-6), xs = pw / len;
+    const zr = Math.max(data.zmax - data.zmin, 1e-6);
+    let ys = xs * vex; if (zr * ys > 620) { ys = 620 / zr; $('svvex').value = Math.round(ys / xs * 100) / 100; }
+    const ph = zr * ys, H = ph + MT + MB;
+    const X = d => L + d * xs, Y = z => MT + (data.zmax - z) * ys;
+    let o = '<rect x="0" y="0" width="' + W + '" height="' + H + '" fill="#fff"/>';
+    o += '<text x="' + L + '" y="20" font-size="14" font-weight="700">' + svEsc(def.name) + '</text>';
+    o += '<text x="' + L + '" y="35" font-size="11" fill="#555">' + svEsc(T('length ') + Math.round(len) + ' m, V:H = ' + Math.round(ys / xs * 10) / 10 + ':1') + '</text>';
+    const used = new Set();
+    data.polys.forEach(p => { used.add(p.lit); const c = colOf(p.lit);
+      o += '<path d="M' + p.ring.map(q => X(q[0]).toFixed(1) + ',' + Y(q[1]).toFixed(1)).join('L') + 'Z" fill="' + c + '" fill-opacity="0.85" stroke="#000" stroke-opacity="0.45" stroke-width="0.6"/>'; });
+    const zs = niceStep(zr, 6);
+    for (let z = Math.ceil(data.zmin / zs) * zs; z <= data.zmax + 1e-9; z += zs) {
+      o += '<line x1="' + L + '" x2="' + (L + pw) + '" y1="' + Y(z) + '" y2="' + Y(z) + '" stroke="#999" stroke-opacity="0.35"/><text x="' + (L - 6) + '" y="' + (Y(z) + 4) + '" font-size="10" text-anchor="end">' + Math.round(z * 10) / 10 + '</text>'; }
+    const ds = niceStep(len, 8);
+    for (let d = 0; d <= len + 1e-9; d += ds) { o += '<line x1="' + X(d) + '" x2="' + X(d) + '" y1="' + (MT + ph) + '" y2="' + (MT + ph + 4) + '" stroke="#333"/><text x="' + X(d) + '" y="' + (MT + ph + 16) + '" font-size="10" text-anchor="middle">' + Math.round(d) + '</text>'; }
+    o += '<text x="' + (L + pw / 2) + '" y="' + (H - 8) + '" font-size="11" text-anchor="middle">' + svEsc(T('distance along the line [m]')) + '</text>';
+    o += '<text x="14" y="' + (MT + ph / 2) + '" font-size="11" text-anchor="middle" transform="rotate(-90 14 ' + (MT + ph / 2) + ')">' + svEsc(T('elevation [m a.s.l.]')) + '</text>';
+    data.boreholes.forEach(b => { const x = X(b.d); let top = -Infinity, bot = Infinity;
+      b.layers.forEach(l => { used.add(l[2]); top = Math.max(top, l[0]); bot = Math.min(bot, l[1]);
+        o += '<rect x="' + (x - 4) + '" y="' + Y(l[0]) + '" width="8" height="' + Math.max(0.5, (l[0] - l[1]) * ys) + '" fill="' + colOf(l[2]) + '" stroke="#000" stroke-width="0.8"/>'; });
+      if (isFinite(top)) o += '<text x="' + x + '" y="' + (Y(top) - 5) + '" font-size="10" font-weight="700" text-anchor="middle">' + svEsc(b.name) + '</text>'; });
+    let ly = MT; o += '<text x="' + (L + pw + 18) + '" y="' + ly + '" font-size="12" font-weight="700">' + svEsc(T('Legend')) + '</text>';
+    Array.from(used).sort().forEach(l => { ly += 18; o += '<rect x="' + (L + pw + 18) + '" y="' + (ly - 11) + '" width="14" height="14" fill="' + colOf(l) + '" stroke="#000" stroke-opacity="0.5"/><text x="' + (L + pw + 38) + '" y="' + ly + '" font-size="11">' + svEsc(l) + '</text>'; });
+    const svg = $('svout'); svg.setAttribute('width', W); svg.setAttribute('height', H); svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+    svg.setAttribute('font-family', 'Segoe UI, Arial, sans-serif'); svg.innerHTML = o;
+    lastSvg = new XMLSerializer().serializeToString(svg); lastName = def.name; $('svsvg').disabled = false;
+  }
+  $('svsvg').onclick = () => {
+    if (!lastSvg) return;
+    const blob = new Blob([lastSvg], {type: 'image/svg+xml'}), a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+    a.download = (lastName.replace(/[^A-Za-z0-9_-]+/g, '_') || 'section') + '.svg'; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+  };
+})();
 function mlBuildGl(s) {                       // a translucent plane and its outline for a prepared section
   const P = s.def.line.map(p => [p[0] - ORG[0], p[1] - ORG[1]]), z0 = bmin[2], z1 = bmax[2], fill = [], lines = [];
   for (const g of secSegs(P)) {
@@ -2193,7 +2393,7 @@ $('mlexp').onclick = () => { if (!secs.length) { mlMsg(T('The list is empty.'), 
 $('mldl').onclick = () => {
   const b = mlBatch(true); if (!b.sections.length) { mlMsg(T('No section is checked.'), 'err'); return; }
   if (b.sections.length > MAX_SEND) { mlMsg(T('At most 100 sections can be sent at once.'), 'err'); return; }
-  mlSave(b, 'sections.sections3d.json'); mlMsg(T('File saved. In QGIS: tab 4 2D section, Load section from 3D viewer...'), 'ok');
+  mlSave(b, 'sections.sections3d.json'); mlMsg(T('File saved. In QGIS: the 2D section tab, Load section from 3D viewer...'), 'ok');
 };
 function mlParseDef(d) {                      // a section of a file -> the stored form, or null
   if (!d || typeof d !== 'object' || !Array.isArray(d.line) || d.line.length < 2 || d.line.length > 200) return null;
@@ -2319,7 +2519,7 @@ function selectBh(i) {
 function focusBh(i) {
   const t = traces[i]; if (!t) return;
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
-  for (let k = 0; k < t.pts.length; k += 3) for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], t.pts[k + a]); hi[a] = Math.max(hi[a], t.pts[k + a]); }
+  for (let k = 0; k + 2 < t.pts.length; k += 3) for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], t.pts[k + a]); hi[a] = Math.max(hi[a], t.pts[k + a]); }
   const c = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2];
   const ext = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], (hi[2] - lo[2]) * st.zs);
   const s0 = camState(); s0.target = c;
@@ -2378,7 +2578,7 @@ function stepAnim(now) {
 const hist = []; let lastCommit = null;
 function sameState(a, b) {
   const q = Math.max(1e-6, radius() * 1e-4);
-  return Math.abs(a.az - b.az) < 1e-3 && Math.abs(a.el - b.el) < 1e-3 && Math.abs(a.dist - b.dist) < q * 10 && a.ortho === b.ortho && a.zs === b.zs &&
+  return Math.abs(a.az - b.az) < 1e-3 && Math.abs(a.el - b.el) < 1e-3 && Math.abs(a.dist - b.dist) < q * 10 && a.ortho === b.ortho && Math.abs(a.zs - b.zs) < 1e-6 &&
     Math.hypot(a.target[0] - b.target[0], a.target[1] - b.target[1], a.target[2] - b.target[2]) < q * 10;
 }
 function commitView() {
