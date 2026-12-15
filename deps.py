@@ -18,7 +18,8 @@ except ImportError:                            # pragma: no cover
 
 # key: (name, what the plugin uses it for, minimum major version or 0, used by the plugin)
 LIBS = {
-    "numpy": ("NumPy", "faster geometry: full model blocks, smooth normals, cutting many sections", 0, True),
+    "numpy": ("NumPy", "faster geometry: full model blocks, smooth normals, cutting many sections, "
+              "switching the division by stratigraphy", 0, True),
     "scipy": ("SciPy", "cKDTree: welding of close vertices and the search for gaps between solids", 0, True),
     "shapely": ("Shapely", "exact crossings of the section lines (tie-lines); version 2 or newer", 2, True),
     "trimesh": ("trimesh", "second opinion on watertight meshes, normals orientation and volume", 0, True),

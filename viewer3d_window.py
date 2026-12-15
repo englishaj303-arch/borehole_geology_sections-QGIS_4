@@ -128,6 +128,10 @@ class _BridgeHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+        self.send_header("Referrer-Policy", "no-referrer")
         self._cors()
         self.end_headers()
         self.wfile.write(body)
@@ -154,7 +158,8 @@ class _BridgeHandler(http.server.BaseHTTPRequestHandler):
         self._cors()
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
-        self.send_header("Access-Control-Allow-Private-Network", "true")
+        if self.headers.get("Access-Control-Request-Private-Network", "").lower() == "true":
+            self.send_header("Access-Control-Allow-Private-Network", "true")     # only when it was asked for
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -197,6 +202,10 @@ class _BridgeHandler(http.server.BaseHTTPRequestHandler):
             req = viewer3d.parse_sections_json(raw) if batch else viewer3d.parse_section_json(raw)
         except ValueError as e:
             return self._reply(400, {"error": str(e)})
+        except OSError:                             # the client stopped sending: the read timed out (0.31.16)
+            with contextlib.suppress(OSError):
+                self._reply(408, {"error": "The request was not sent in time."})
+            return None
         if preview:
             holder = {"event": threading.Event(), "result": None}
             self.server.bridge.preview_requested.emit(req, holder)      # computed in the main thread of QGIS
@@ -207,6 +216,28 @@ class _BridgeHandler(http.server.BaseHTTPRequestHandler):
         signal = self.server.bridge.received_batch if batch else self.server.bridge.received
         signal.emit(req)                            # queued to the main thread of QGIS
         self._reply(202, {"ok": True})
+
+
+class _CappedServer(http.server.ThreadingHTTPServer):
+    """A thread per connection like ThreadingHTTPServer, but at most MAX_THREADS at once: a local process that
+    opens thousands of connections (or slow clients) cannot make thousands of threads (0.31.9)."""
+    MAX_THREADS = 32
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._threads = threading.BoundedSemaphore(self.MAX_THREADS)
+
+    def process_request(self, request, client_address):
+        if not self._threads.acquire(blocking=False):
+            self.shutdown_request(request)               # too many connections: this one is dropped
+            return
+        super().process_request(request, client_address)
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._threads.release()
 
 
 class SectionBridge(QObject):
@@ -224,7 +255,7 @@ class SectionBridge(QObject):
         self._tokens = []
         self._lock = threading.Lock()
         self.slots = threading.BoundedSemaphore(4)       # concurrent POST requests (each one holds a thread)
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _BridgeHandler)
+        self.server = _CappedServer(("127.0.0.1", 0), _BridgeHandler)
         self.server.daemon_threads = True
         self.server.bridge = self
         self.port = self.server.server_address[1]

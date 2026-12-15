@@ -14,6 +14,8 @@ DEFAULTS = {
     "viewer_defaults": "{}",          # JSON text: start values of the 3D viewer (viewer3d.VIEWER_DEFAULTS)
     "log_lines": 500,                 # lines kept in the message box of tab 1
     "icons_in_tabs": True,
+    "layer_storage": "auto",         # layers of the boreholes: "auto" (a file from a big data set) / "memory" / "gpkg"
+    "numbers_in_tabs": False,        # "1. Data" ... "6. Settings" (the numbering of older versions)
 }
 _MEMORY = {}
 
@@ -38,7 +40,8 @@ def get(key):
                 return raw.lower() in ("true", "1")
             return bool(raw)
         if isinstance(default, int):
-            return int(raw)
+            val = int(raw)
+            return max(10, val) if key == "log_lines" else val
         return str(raw)
     except (TypeError, ValueError):
         return default

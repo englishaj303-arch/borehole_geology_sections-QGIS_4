@@ -191,10 +191,11 @@ def tile_pixmap(code, scale=0.45, oversample=OVERSAMPLE, light=False):
 LINE_BOOST = 0.6        # extra opacity added to the thin 1-2 px lines of the 1200 dpi tiles
 
 
-LIGHT_LINE = (246, 240, 220)     # pale cream: almost white (best contrast on dark fills), warmer than
-                                 # pure white
-LIGHT_BELOW = 0.12               # fills with a relative luminance below this get the light lines
-                                 # (black lines on it would have a contrast of less than 3.4 : 1)
+# pale cream: almost white (best contrast on dark fills), warmer than pure white
+LIGHT_LINE = (246, 240, 220)
+# fills with a relative luminance below this get the light lines (black lines on them would have a contrast
+# of less than 3.4 : 1)
+LIGHT_BELOW = 0.12
 
 
 def _rgb(color):

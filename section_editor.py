@@ -35,6 +35,7 @@ import tempfile
 from . import core
 from .i18n import tr
 from .qt_i18n import MessageBox as QMessageBox
+from .qt_i18n import retranslate
 from . import edits as _edits
 
 HINTS = {
@@ -193,7 +194,7 @@ class SectionEditor(QGroupBox):
         self.cancel()
         self.tool = tool
         self.tool_btns[tool].setChecked(True)
-        self.lbl_hint.setText(HINTS[tool])
+        self.lbl_hint.setText(tr(HINTS[tool]))
         view = self.viewer.view
         if tool == "pan":
             view.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
@@ -272,8 +273,8 @@ class SectionEditor(QGroupBox):
         if lk is None:
             self.lbl_sel.setText("No link selected.")
             return
-        st = {"auto": "automatic", "locked": "locked", "manual": "manual (locked)",
-              "removed": "removed"}[lk["state"]]
+        st = tr({"auto": "automatic", "locked": "locked", "manual": "manual (locked)",
+                 "removed": "removed"}[lk["state"]])
         self.lbl_sel.setText(f"{self._layer_text(lk['a'])}  <->  {self._layer_text(lk['b'])}\n[{st}]")
 
     def _refresh(self):
@@ -399,6 +400,11 @@ class SectionEditor(QGroupBox):
             return
         if not path.lower().endswith(".json"):
             path += ".json"
+            if os.path.exists(path) and QMessageBox.question(
+                    self.viewer, tr("Save section edits"), tr("The file already exists. Replace it?") + "\n"
+                    + os.path.basename(path), QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                return
         try:
             _edits.write_text_atomic(path, self.state.to_json())     # whole file or the old one
         except (OSError, ValueError) as e:
@@ -580,9 +586,10 @@ class SectionEditor(QGroupBox):
         new.forbidden.discard(key)
         new.forced[key] = "manual"
         self.sel = (k, key[0], key[1])
-        note = "" if left["litho"] == right["litho"] else \
-            f" Different lithologies: the link is drawn in the colour of {left['litho']}."
-        self._commit(new, "Correlation link made." + note)
+        msg = tr("Correlation link made.")
+        if left["litho"] != right["litho"]:
+            msg += " " + tr(f"Different lithologies: the link is drawn in the colour of {left['litho']}.")
+        self._commit(new, msg)
 
     def _selected(self):
         lk = getattr(self, "sel_link", None)
@@ -774,6 +781,7 @@ class SectionEditor(QGroupBox):
         bb.accepted.connect(dlg.accept)
         bb.rejected.connect(dlg.reject)
         form.addRow(bb)
+        retranslate(dlg)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return None
         return cb.currentText(), sp.value()

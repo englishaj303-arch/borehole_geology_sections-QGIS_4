@@ -13,6 +13,7 @@ CATEGORIES = [
     ("too_deep", "Layers deeper than the total depth of the borehole"),
     ("no_litho", "Layers without a lithology"),
     ("no_strat", "Layers without a stratigraphy"),
+    ("strat_order", "Stratigraphic units in an order that contradicts the sequence"),
     ("loader", "Other warnings of the loader (skipped lines, coordinates, names ...)"),
 ]
 TITLES = dict(CATEGORIES)
@@ -23,14 +24,14 @@ _COVERED = ("overlapping layers at", "gap between", ": no layers", "stratigraphy
             "more overlaps or gaps", "the first layer starts at", "layers go deeper")
 
 
-def analyse(boreholes, warnings=(), stratigraphy=True):
+def analyse(boreholes, warnings=(), stratigraphy=True, sequence=None):
     """The findings of a data set: {"boreholes", "layers", "counts": {key: n}, "findings": [(key, borehole, text)],
-    "no_strat_expected"}.  `warnings` = the messages of core.build_boreholes (listed under "loader" unless the
+    "stratigraphy"}.  `warnings` = the messages of core.build_boreholes (listed under "loader" unless the
     check below reports the same thing); `stratigraphy` False = the layers file has no stratigraphy column."""
     findings = []
     n_layers = 0
     for bh in boreholes:
-        lay = list(bh.layers)
+        lay = sorted(bh.layers, key=lambda item: (item.top, item.bottom))
         n_layers += len(lay)
         if not lay:
             findings.append(("no_layers", bh.name, "no layers"))
@@ -52,6 +53,10 @@ def analyse(boreholes, warnings=(), stratigraphy=True):
                 findings.append(("no_strat", bh.name, f"{L.top:g} - {L.bottom:g} m ({L.litho})"))
         if last > bh.depth + TOL:
             findings.append(("too_deep", bh.name, f"the layers reach {last:g} m, the total depth is {bh.depth:g} m"))
+    if sequence:
+        from . import strat_sequence
+        for name, depth, upper, lower in strat_sequence.find_conflicts(boreholes, sequence):
+            findings.append(("strat_order", name, f"{upper} lies above {lower} at {depth:g} m"))
     for w in warnings:
         if not any(m in str(w) for m in _COVERED):
             findings.append(("loader", "", str(w)))

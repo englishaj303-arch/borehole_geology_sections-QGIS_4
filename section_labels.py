@@ -147,7 +147,7 @@ def declutter_labels(items, fixed=(), bounds=None, pad=1.5):
             cost = sum(_overlap_area(r, p) for p in hit)
             if best_cost is None or cost < best_cost:
                 best, best_cost = (cx, cy), cost
-        if best is None:                               # every candidate is outside the bounds
+        if best is None and bounds is not None:        # every candidate is outside the bounds
             # a label that must be shown is pulled inside the page (0.30.12), not left outside of it
             best = (min(max(it["x"], bounds[0]), max(bounds[0], bounds[2] - it["w"])),
                     min(max(it["y"], bounds[1]), max(bounds[1], bounds[3] - it["h"])))
@@ -269,7 +269,10 @@ def polygon_label_spots(rings, w, h, avoid=(), max_labels=1, repeat_dx=None, max
     x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
     if x1 - x0 < w or y1 - y0 < h or abs(ring_area(rings[0])) < w * h:
         return []
-    step = max(1.5, math.sqrt((x1 - x0 - w) * (y1 - y0 - h) / max_samples)) if max_samples else 3.0
+    if max_samples and max_samples > 0:
+        step = max(1.5, math.sqrt(max(0.0, (x1 - x0 - w) * (y1 - y0 - h)) / max_samples))
+    else:
+        step = 3.0
     nx = int((x1 - x0 - w) / step) + 1
     ny = int((y1 - y0 - h) / step) + 1
     fits = []

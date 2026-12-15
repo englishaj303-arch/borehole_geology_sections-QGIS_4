@@ -402,6 +402,7 @@ def _near_vertex_pairs(owner_pts, gap_max, tol):
     """{(i, j): [number of vertex pairs, smallest distance]} for vertices of DIFFERENT solids i < j that are
     farther apart than tol but not farther than gap_max.  SciPy cKDTree.query_pairs, or a hash grid."""
     out = {}
+    gap_max = max(0.0, float(gap_max))                # a negative limit must not search abs(limit)
     n = len(owner_pts)
     sp = deps.get("scipy") if n >= MIN_TREE else None
     np = deps.get("numpy") if sp is not None else None
@@ -451,10 +452,12 @@ def _near_vertex_pairs(owner_pts, gap_max, tol):
 
 def _box_pairs(boxes, margin):
     """Pairs (i, j), i < j, of solids whose boxes overlap by more than `margin` in every direction."""
-    cell = 0.0
-    for b in boxes:
-        if b is not None:
-            cell = max(cell, b[3] - b[0], b[4] - b[1])
+    spans = sorted(max(b[3] - b[0], b[4] - b[1]) for b in boxes if b is not None)
+    if not spans:
+        return
+    # the cell follows the typical solid, not the largest one (a single body over the whole area would put all the
+    # solids in one cell: O(N^2)); a big box then covers many cells, at most ~50 x 50 (0.31.16)
+    cell = max(spans[len(spans) // 2], spans[-1] / 50.0)
     cell = cell or 1.0
     grid = {}
     for i, b in enumerate(boxes):
@@ -503,7 +506,7 @@ def check_model(models, tol=TOL, gap_max=GAP_MAX, progress=None, pairs=True, max
         closed += 1 if rep["watertight"] else 0
         if probs:
             errors += any(s == "error" for s, _t in probs)
-            warnings += all(s == "warning" for s, _t in probs)
+            warnings += 1 if all(s == "warning" for s, _t in probs) else 0
             if len(items) < MAX_ITEMS:
                 zs = [p[2] for ring in faces for p in ring]
                 items.append({"group": g, "index": i, "litho": lit, "problems": probs,
@@ -545,11 +548,15 @@ def report_has_errors(rep):
     return bool(rep["errors"] or rep["overlaps"])
 
 
+OVERLAP_NOTE = ("Overlaps are tested at the vertices and centres of the solids: a thin lens that pierces another "
+                "solid between its vertices is not found, and crossings of edges and faces are not tested.")
+
+
 def summarize(rep, limit=6, tr=None):
     """The report as short lines of text (English; `tr` translates every sentence, the dialog passes i18n.tr)."""
     tr = tr or (lambda text: text)
     if report_ok(rep):
-        return [tr(f"All {rep['solids']} solids are closed; no overlaps or gaps were found.")]
+        return [tr(f"All {rep['solids']} solids are closed; no overlaps or gaps were found."), tr(OVERLAP_NOTE)]
     lines = [tr(f"{rep['problem_solids']} of {rep['solids']} solids have geometry problems "
                 f"({rep['errors']} not closed, {rep['warnings']} with warnings).")]
     c = rep["counts"]
@@ -572,6 +579,7 @@ def summarize(rep, limit=6, tr=None):
         where = f" [z {zr[0]:.1f} to {zr[1]:.1f} m]" if zr else ""
         lines.append(f"{it['group']} #{it['index']} ({it['litho']}){where}: "
                      + "; ".join(tr(t) for _s, t in it["problems"]))
+    lines.append(tr(OVERLAP_NOTE))
     return lines
 
 

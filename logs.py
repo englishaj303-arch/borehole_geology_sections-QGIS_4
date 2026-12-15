@@ -14,6 +14,8 @@ import math
 import string
 
 from . import core
+from . import legend as _legend
+from .i18n import tr
 from . import patterns as pat
 
 GRAINS = ["clay", "silt", "sand", "gravel"]
@@ -203,7 +205,8 @@ def strat_blocks(layers):
 
 
 def build_profiles(bhs, colors, patterns, mode="depth", px_per_m=0.0, measure=approx_measure,
-                   show_pattern=True, show_strat=True):
+                   show_pattern=True, show_strat=True, legend=True, strat_order=(), strat_group=True,
+                   whole=None, descriptions=None):
     """Primitives of up to four borehole columns with descriptions.
 
     colors: litho -> '#rrggbb';  patterns: litho -> FGDC pattern code ('' = none);
@@ -238,7 +241,7 @@ def build_profiles(bhs, colors, patterns, mode="depth", px_per_m=0.0, measure=ap
         # three header lines with 20 px between them (name 15 pt, the others 8 pt)
         cmds.append(_text(bh.name, x0 + COL_W / 2, TOP - 62, 15, "c", bold=True))
         if bh.dip > 0:
-            cmds.append(_text(f"az {bh.azimuth:g}°, incl {bh.dip:g}°",
+            cmds.append(_text(tr(f"az {bh.azimuth:g}°, incl {bh.dip:g}°"),
                               x0 + COL_W / 2, TOP - 40, 8, "c"))
         cmds.append(_text("Lithology", x0 + COL_W / 2, TOP - 20, 8, "c"))
         # ground marker
@@ -289,7 +292,54 @@ def build_profiles(bhs, colors, patterns, mode="depth", px_per_m=0.0, measure=ap
                         cmds.append(_text(s, sx + sw / 2,
                                           (y1 + y2) / 2 - len(lines) * 5.5 + i * 11.0, 8, "c"))
         x0 = sx + sw + GAP + (6 if sw else 0)
+    if legend:                                   # 0.31.4: the legend of the profiles too
+        used, heads = legend_entries(bhs, strat_order, strat_group, whole)
+        if used:
+            _legend_block(cmds, x0 + 10, TOP + 20, used, heads, colors, patterns if show_pattern else {}, measure)
     return cmds
+
+
+def _legend_block(cmds, lx, ly, used, heads, colors, patterns, measure):
+    """The legend (title, unit headers, colour + pattern boxes with wrapped descriptions); used = [(litho, text)]."""
+    cmds.append(_text(tr("Legend"), lx, ly - 34, 14, "l", bold=True, italic=True, underline=True))
+    y = ly
+    shown = None
+    for lit, text in used:
+        if heads.get(lit) and heads[lit] != shown:      # the header of a stratigraphic unit
+            shown = heads[lit]
+            cmds.append(_text(shown, lx, y + 1, 11, "l", bold=True))
+            y += 20.0
+        # a long description wraps, so that it does not stretch the scene (and with it the exported image)
+        lines = wrap_text(text, LEGEND_TEXT_W, measure, 10)
+        cmds.append(_rect(lx, y, 40, 18, colors.get(lit, "#cccccc"), "#000000", 0.9))
+        if patterns.get(lit):
+            cmds.append(_rect(lx, y, 40, 18, colors.get(lit, "#cccccc"), "#000000", 0.0, patterns[lit]))
+        for n_l, ln in enumerate(lines):
+            cmds.append(_text(ln, lx + 50, y + 1 + n_l * 13.0, 10, "l"))
+        y += max(26.0, 13.0 * len(lines) + 10.0)
+
+
+def legend_entries(bhs, strat_order=(), strat_group=True, whole=None):
+    """(used [(litho, text)], heads {litho: unit}) of the legend of `bhs`; `whole` = the boreholes of the whole
+    project when the legend is to list all of them (not only the shown ones)."""
+    src = list(whole) if whole else list(bhs)
+    used = []
+    for bh in src:
+        for L in _clean(bh):
+            if L.bottom > L.top and (L.litho, L.desc or L.litho) not in used:
+                used.append((L.litho, L.desc or L.litho))
+    heads = {}
+    if used and strat_order:
+        spec = _legend.build([u[0] for u in used], [L for bh in src for L in _clean(bh)], strat_order, strat_group)
+        names = spec.lithologies()
+        used.sort(key=lambda u: names.index(u[0]))
+        last = None
+        for kind, name in spec.entries:
+            if kind == _legend.HEAD:
+                last = name
+            elif last is not None:
+                heads.setdefault(name, last)
+    return used, heads
 
 
 # ---------------------------------------------------------- 2) sedimentary record
@@ -300,7 +350,7 @@ REC_TOP = 110.0
 
 
 def build_records(bhs, colors, grains, patterns=None, px_per_m=0.0, measure=approx_measure,
-                  letters=True, legend=True, mode="depth"):
+                  letters=True, legend=True, mode="depth", strat_order=(), strat_group=True, whole=None):
     """Sedimentary records side by side + a 'Legend' (rock type and grain size).
 
     grains: litho -> grain class (column width);  patterns: litho -> FGDC pattern code."""
@@ -334,12 +384,12 @@ def build_records(bhs, colors, grains, patterns=None, px_per_m=0.0, measure=appr
                               x0 - 60, REC_TOP - HEAD_H - 12, 9, "l", bold=True))   # not under the name
         cmds.append(_text(bh.name, x0 + gw / 2, REC_TOP - HEAD_H - 46, 14, "c", bold=True))
         if bh.dip > 0:                  # inclined hole: the depths are measured along the hole
-            cmds.append(_text(f"az {bh.azimuth:g}°, incl {bh.dip:g}°",
+            cmds.append(_text(tr(f"az {bh.azimuth:g}°, incl {bh.dip:g}°"),
                               x0 + gw / 2, REC_TOP - HEAD_H - 24, 8, "c"))
         # header: four grain-size cells with vertical captions
         for i, g in enumerate(GRAINS):
             cmds.append(_rect(x0 + i * CELL, REC_TOP - HEAD_H, CELL, HEAD_H, "#ffffff", "#000000", 0.9))
-            cmds.append(_text(GRAIN_LABELS[g], x0 + i * CELL + CELL / 2 - 7, REC_TOP - 4, 10,
+            cmds.append(_text(tr(GRAIN_LABELS[g]), x0 + i * CELL + CELL / 2 - 7, REC_TOP - 4, 10,
                               "l", rot=-90))
         # faint class boundaries through the record
         for i in range(1, len(GRAINS)):
@@ -355,7 +405,7 @@ def build_records(bhs, colors, grains, patterns=None, px_per_m=0.0, measure=appr
             if patterns.get(L.litho):
                 cmds.append(_rect(x0, y1, w, y2 - y1, colors.get(L.litho, "#cccccc"), "#000000", 0.0,
                                   patterns[L.litho]))
-            if (L.litho, L.desc or L.litho) not in used:
+            if b > a and (L.litho, L.desc or L.litho) not in used:     # no area, no entry in the legend
                 used.append((L.litho, L.desc or L.litho))
         if layers and bh.depth > max(L.bottom for L in layers) + 1e-6:      # part without a description
             last = max(L.bottom for L in layers)
@@ -367,21 +417,21 @@ def build_records(bhs, colors, grains, patterns=None, px_per_m=0.0, measure=appr
                               "c", bold=True))
         x0 += pitch
 
+    heads = {}
+    if legend and used and strat_order:                  # 0.31.1: the legend follows the stratigraphic sequence
+        spec = _legend.build([u[0] for u in used], [L for bh in bhs for L in _clean(bh)], strat_order, strat_group)
+        names = spec.lithologies()
+        used.sort(key=lambda u: names.index(u[0]))
+        last_head = None
+        for kind, name in spec.entries:
+            if kind == _legend.HEAD:
+                last_head = name
+            elif last_head is not None:
+                heads.setdefault(name, last_head)
+    if legend and whole:                                  # 0.31.4: the legend of the whole project
+        used, heads = legend_entries(bhs, strat_order, strat_group, whole)
     if legend and used:
-        lx = x0 + 10
-        ly = REC_TOP - 8
-        cmds.append(_text("Legend", lx, ly - 34, 14, "l", bold=True, italic=True, underline=True))
-        y = ly
-        for lit, text in used:
-            # a long description wraps, so that it does not stretch the scene (and with it the
-            # exported image) far to the right
-            lines = wrap_text(text, LEGEND_TEXT_W, measure, 10)
-            cmds.append(_rect(lx, y, 40, 18, colors.get(lit, "#cccccc"), "#000000", 0.9))
-            if patterns.get(lit):
-                cmds.append(_rect(lx, y, 40, 18, colors.get(lit, "#cccccc"), "#000000", 0.0, patterns[lit]))
-            for n_l, ln in enumerate(lines):
-                cmds.append(_text(ln, lx + 50, y + 1 + n_l * 13.0, 10, "l"))
-            y += max(26.0, 13.0 * len(lines) + 10.0)
+        _legend_block(cmds, x0 + 10, REC_TOP - 8, used, heads, colors, patterns, measure)
     return cmds
 
 
@@ -453,3 +503,17 @@ def qt_measure():
         f.setBold(bold)
         return QFontMetricsF(f).horizontalAdvance(s)
     return measure
+
+
+TABLE_HEADER = ["Borehole", "From [m]", "To [m]", "Thickness [m]", "Lithology", "Description", "Stratigraphy"]
+
+
+def layers_table(view, header=None):
+    """The layers of the boreholes shown in a log as table rows: borehole, from, to, thickness, lithology,
+    description (the column chosen in the log window) and stratigraphy text."""
+    rows = [list(header or [tr(h) for h in TABLE_HEADER])]
+    for b in view:
+        for L in core.clean_layers(b.layers):
+            rows.append([b.name, round(L.top, 3), round(L.bottom, 3), round(L.bottom - L.top, 3), L.litho,
+                         L.desc if L.desc is not None else L.litho, L.strat_text or ""])
+    return rows

@@ -273,8 +273,7 @@ def grid_model(boreholes, cell=0.0, dz=2.0, mode="elevation", k=4, maxdist=0.0,
                 zc = (i + 0.5) * dz
                 dg = max(g - zc, 0.0)
                 if i == i_top and qt > 0:
-                    dg = 0.0        # the top block holds the ground surface: a Quaternary cover
-                                    # thinner than dz / 2 must not vanish
+                    dg = 0.0        # the top block holds the ground surface (a thin Quaternary cover stays)
                 # (z_dist: the nearest boreholes by the distance of their trace at elevation zc)
                 if not z_dist:
                     seq.append((i, None, False))
@@ -526,6 +525,48 @@ def _style_layer(layer, color, edges=False):
         return f"{type(e).__name__}: {e}"
 
 
+RING_TOL = 1e-3             # m: vertices closer than this (1 mm) are one vertex for the QGIS 3D tessellator
+
+
+def clean_ring(ring, tol=RING_TOL):
+    """The ring of a face without the vertices that make the tessellator of QGIS 3D warn "geometry's coordinates are
+    too close to each other and simplification failed": repeated vertices (also the closing one) and vertices on a
+    straight line that continue in the same direction (a retraced edge, the bridge to a hole, is kept).  None when
+    fewer than 3 vertices or no area are left.  Pure Python."""
+    pts = []
+    for p in ring:
+        q = (float(p[0]), float(p[1]), float(p[2]))
+        if not pts or max(abs(q[i] - pts[-1][i]) for i in range(3)) > tol:
+            pts.append(q)
+    while len(pts) > 1 and max(abs(pts[0][i] - pts[-1][i]) for i in range(3)) <= tol:
+        pts.pop()
+    changed = True
+    while changed and len(pts) >= 3:
+        changed = False
+        for i in range(len(pts)):
+            a, b, c = pts[i - 1], pts[i], pts[(i + 1) % len(pts)]
+            u = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
+            v = (c[0] - b[0], c[1] - b[1], c[2] - b[2])
+            cr = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+            cl = math.sqrt(cr[0] ** 2 + cr[1] ** 2 + cr[2] ** 2)
+            lu = math.sqrt(u[0] ** 2 + u[1] ** 2 + u[2] ** 2)
+            if lu > 0 and cl / lu <= tol and u[0] * v[0] + u[1] * v[1] + u[2] * v[2] > 0:
+                del pts[i]                          # b lies on the line a-c (distance <= tol), same direction
+                changed = True
+                break
+    if len(pts) < 3:
+        return None
+    nx = ny = nz = 0.0                              # Newell's normal: twice the area of the polygon
+    for i in range(len(pts)):
+        a, b = pts[i], pts[(i + 1) % len(pts)]
+        nx += (a[1] - b[1]) * (a[2] + b[2])
+        ny += (a[2] - b[2]) * (a[0] + b[0])
+        nz += (a[0] - b[0]) * (a[1] + b[1])
+    if math.sqrt(nx * nx + ny * ny + nz * nz) < 1e-6:
+        return None
+    return pts
+
+
 def build_layers(solids, colors, group_name, edges=False, registry=None, volume=None):
     """Create the 3D layers (one per lithology) in a layer group.
     solids: [(faces, litho)] closed bodies (PolygonZ faces); volume: the same for the filled
@@ -540,7 +581,10 @@ def build_layers(solids, colors, group_name, edges=False, registry=None, volume=
     made = []                              # ids of the layers made here (removed when the user cancels)
 
     def polygon(ring3d):
-        pts = [QgsPoint(x, y, z) for x, y, z in ring3d] + [QgsPoint(*ring3d[0])]
+        ring = clean_ring(ring3d)
+        if ring is None:                   # a face that QGIS could not tessellate anyway
+            return None
+        pts = [QgsPoint(x, y, z) for x, y, z in ring] + [QgsPoint(*ring[0])]
         poly = QgsPolygon()
         poly.setExteriorRing(QgsLineString(pts))
         return poly
@@ -560,8 +604,13 @@ def build_layers(solids, colors, group_name, edges=False, registry=None, volume=
                 mp = QgsMultiPolygon()
                 zs = []
                 for ring in faces:
-                    mp.addGeometry(polygon(ring))
+                    poly = polygon(ring)
+                    if poly is None:
+                        continue
+                    mp.addGeometry(poly)
                     zs += [p[2] for p in ring]
+                if not zs:
+                    continue
                 f = QgsFeature(lyr.fields())
                 f.setGeometry(QgsGeometry(mp))
                 f.setAttributes([lit, min(zs), max(zs)])
@@ -746,7 +795,7 @@ def _dem_shift(A, B, L, dem, n=40):
     """Terrain-following offset along the panel A-B: the DEM profile minus the straight
     line between the collars, with zero offset at the two boreholes.
     A panel of no length (L <= 0, NaN) has no profile: None (no terrain shift)."""
-    if not L > 0.0:
+    if not (L > 0.0) or n < 1:            # NaN-safe: not (NaN > 0) is True
         return None
     ds = [L * k / n for k in range(n + 1)]
     hs = [dem(A.x + (B.x - A.x) * d / L, A.y + (B.y - A.y) * d / L) for d in ds]
@@ -849,7 +898,7 @@ def _clip_convex(poly, tri):
         if not inp:
             break
 
-        def side(p):
+        def side(p, ax=ax, ay=ay, bx=bx, by=by):
             return (bx - ax) * (p[1] - ay) - (by - ay) * (p[0] - ax)
         for q in range(len(inp)):
             p1, p2 = inp[q], inp[(q + 1) % len(inp)]
@@ -1341,7 +1390,9 @@ def smooth_model(boreholes, cell=0.0, dz=2.0, mode="elevation", k=4, maxdist=0.0
         # samples in the middle of every layer of the nearest boreholes (in the elevation of each
         # rule of vote), so a layer thinner than dz is not stepped over
         extra = []
-        for _, b in dl[:max(1, k)]:
+        near_b = [b for _, b in dl[:max(1, k)]]
+        near_b += [b for b in cands if b.dip > 0 and b not in near_b]   # an inclined hole can run under the cell
+        for b in near_b:                                                # although its collar is far (0.31.16)
             cd = cos_dip[id(b)]
             qb = qth[id(b)] if known[id(b)] else qt / cd
             for L in lay[id(b)]:
@@ -1584,7 +1635,6 @@ def estimate_full_model(boreholes, cell=0.0, smooth=True, extent="hull", margin=
 # counts as lying on the positive side): faces that lie IN the plane are then never cut, every edge is crossed
 # by the same rule from both of its faces, so the cuts of a closed solid are always closed loops.
 SECTION_SNAP = 4                 # decimals (0.1 mm) at which the ends of the cut segments are joined into loops
-MAX_SECTION_LINE_POINTS = 200
 
 
 def section_segments(pts):
@@ -2083,7 +2133,11 @@ def section_series(line, mode, spacing, start, stop, length=None):
     lo, hi = positions
     if hi < lo - 1e-9:
         raise ValueError("The end of the range is before its start.")
-    count = int(math.floor((hi - lo) / spacing + 1e-9)) + 1
+    raw_count = (hi - lo) / spacing + 1e-9
+    if not math.isfinite(raw_count) or raw_count > MAX_SERIES:
+        raise ValueError(f"The series would have too many sections (the most is {MAX_SERIES}) - increase the "
+                         "spacing or shorten the range.")
+    count = int(math.floor(raw_count)) + 1
     if count > MAX_SERIES:
         raise ValueError(f"The series would have {count} sections (the most is {MAX_SERIES}) - increase the spacing "
                          "or shorten the range.")

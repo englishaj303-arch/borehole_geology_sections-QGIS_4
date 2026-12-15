@@ -47,6 +47,9 @@ def build_mesh(models, colors, center=False, progress=None):
             for ring in faces:
                 for p in ring:
                     for a in range(3):
+                        if not math.isfinite(p[a]):
+                            raise ValueError("A vertex of the model has a coordinate that is not a number "
+                                             "(NaN / infinity): the export would write an invalid file.")
                         lo[a] = min(lo[a], p[a])
                         hi[a] = max(hi[a], p[a])
     shift = (0.0, 0.0, 0.0)
@@ -82,7 +85,7 @@ def build_mesh(models, colors, center=False, progress=None):
                     flat = [c for n in ids for c in verts[n]]
                     for t in viewer3d.triangulate_face(list(range(len(ids))), flat):
                         tri = (ids[t[0]], ids[t[1]], ids[t[2]])
-                        if len({*tri}) == 3:
+                        if len(set(tri)) == 3:
                             tris.append(tri)
                 done += 1
                 if progress and done % 50 == 0:
@@ -92,7 +95,8 @@ def build_mesh(models, colors, center=False, progress=None):
             base = _ascii_name(f"{group}_{lit}", 60)
             name, k = base, 2
             while name in used_names:                               # two different names that look alike
-                name, k = f"{base}_{k}", k + 1
+                tail = f"_{k}"
+                name, k = base[:60 - len(tail)] + tail, k + 1
             used_names.add(name)
             objects.append({"name": name, "group": group, "lit": lit, "color": _rgb(colors.get(lit)),
                             "tris": tris})
@@ -105,10 +109,11 @@ def write_obj(path, models, colors, center=False, crs_text="", progress=None):
     """Write path (.obj) and the colours beside it (same name, .mtl).  Returns (triangles, objects)."""
     mesh = build_mesh(models, colors, center, progress)
     base = os.path.splitext(os.path.basename(path))[0]
+    base = base.replace(" ", "_")          # 'mtllib my model.mtl' is read as two names by several programs
     mtl_name = base + ".mtl"
     ntri = 0
     # both files are written under temporary names and put in place together: an error leaves neither changed
-    with utils.atomic_open(os.path.splitext(path)[0] + ".mtl") as m, utils.atomic_open(path) as f:
+    with utils.atomic_open(os.path.join(os.path.dirname(path), mtl_name)) as m, utils.atomic_open(path) as f:
         m.write("# Borehole Geology Sections - colours of the lithologies\n")
         for o in mesh["objects"]:
             r, g, b = (c / 255.0 for c in o["color"])
@@ -116,7 +121,7 @@ def write_obj(path, models, colors, center=False, crs_text="", progress=None):
                     "Ks 0 0 0\nd 1\n\n")
         f.write("# Borehole Geology Sections - 3D model export (Z is up, units: metres)\n")
         if crs_text:
-            f.write(f"# coordinate system: {crs_text}\n")
+            f.write("# coordinate system: " + str(crs_text).replace("\r", " ").replace("\n", " ") + "\n")
         if any(mesh["shift"]):
             f.write("# the model was moved: add %.2f %.2f %.2f to X Y Z for the original coordinates\n"
                     % mesh["shift"])
@@ -180,7 +185,7 @@ def write_dxf(path, models, colors, center=False, crs_text="", progress=None):
     with utils.atomic_open(path) as f:
         _put(f, (999, "Borehole Geology Sections - 3D model export (Z is up, units: metres)"))
         if crs_text:
-            _put(f, (999, f"coordinate system: {crs_text}"))
+            _put(f, (999, "coordinate system: " + str(crs_text).replace("\r", " ").replace("\n", " ")))
         if any(mesh["shift"]):
             _put(f, (999, "the model was moved: add %.2f %.2f %.2f to X Y Z for the original coordinates"
                      % mesh["shift"]))
@@ -189,7 +194,8 @@ def write_dxf(path, models, colors, center=False, crs_text="", progress=None):
         _put(f, (0, "TABLE"), (2, "LTYPE"), (70, 1),
              (0, "LTYPE"), (2, "CONTINUOUS"), (70, 0), (3, "Solid line"), (72, 65), (73, 0), (40, "0.0"),
              (0, "ENDTAB"))
-        _put(f, (0, "TABLE"), (2, "LAYER"), (70, len(mesh["objects"])))
+        _put(f, (0, "TABLE"), (2, "LAYER"), (70, len(mesh["objects"]) + 1))
+        _put(f, (0, "LAYER"), (2, "0"), (70, 0), (62, 7), (6, "CONTINUOUS"))     # layer 0 is required by R12
         for o, layer in zip(mesh["objects"], layers):
             _put(f, (0, "LAYER"), (2, layer), (70, 0), (62, nearest_aci(o["color"])), (6, "CONTINUOUS"))
         _put(f, (0, "ENDTAB"), (0, "ENDSEC"), (0, "SECTION"), (2, "ENTITIES"))

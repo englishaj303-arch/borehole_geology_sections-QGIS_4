@@ -5,6 +5,7 @@ a file back with a strict check - a damaged, hand-edited or foreign file is refu
 trusted.  What is saved: the two CSV files (path, delimiter, the chosen columns), the values of the check
 boxes / drop-downs / numbers of all the tabs, and the colour, grain size and pattern of every lithology.
 """
+import hashlib
 import json
 import math
 import re
@@ -37,10 +38,11 @@ def _scalar(v, what):
     return _text(v, what)
 
 
-def make(widgets, files, lithologies, plugin_version=""):
+def make(widgets, files, lithologies, plugin_version="", strat_sequence=None, strat_info=None):
     """The settings as a dict ready for dumps().  widgets: {name: {"text": str, "data": scalar} | scalar}."""
     return {"format": FORMAT, "version": VERSION, "plugin_version": plugin_version,
-            "files": files, "widgets": widgets, "lithologies": lithologies}
+            "files": files, "widgets": widgets, "lithologies": lithologies,
+            "strat_sequence": list(strat_sequence or []), "strat_info": dict(strat_info or {})}
 
 
 def dumps(settings):
@@ -68,17 +70,22 @@ def loads(text):
     if not isinstance(files, dict) or len(files) > 8:
         raise ValueError("invalid 'files'")
     for key, item in files.items():
-        _key = _text(key, "files", 20)
+        fkey = _text(key, "files", 20)
         if not isinstance(item, dict):
             raise ValueError("invalid 'files'")
         cols = item.get("columns", {})
         if not isinstance(cols, dict) or len(cols) > 64:
             raise ValueError("invalid 'columns'")
-        out["files"][_key] = {
-            "path": _text(item.get("path", ""), "path"),
+        path = _text(item.get("path", ""), "path")
+        if path.startswith(("\\\\", "//")):          # a network (UNC) path of a foreign file would be opened by the
+            path = ""                                 # system at once (NTLM hash, a hanging dialog): choose it again
+        out["files"][fkey] = {
+            "path": path,
             "delimiter": _scalar(item.get("delimiter"), "delimiter"),
             "columns": {_text(k, "column", 64): _text(v, "column") for k, v in cols.items()},
         }
+        if item.get("sheet"):                                  # the sheet of an Excel workbook (0.31.8)
+            out["files"][fkey]["sheet"] = _text(item["sheet"], "sheet", 64)
 
     widgets = data.get("widgets", {})
     if not isinstance(widgets, dict) or len(widgets) > MAX_ITEMS:
@@ -94,7 +101,16 @@ def loads(text):
         else:
             out["widgets"][name] = _scalar(value, name)
 
-    litho = data.get("lithologies", {})
+    out["lithologies"] = _check_lithologies(data.get("lithologies", {}))
+    from . import strat_sequence
+    out["strat_sequence"] = strat_sequence.clean(data.get("strat_sequence", []))
+    out["strat_info"] = strat_sequence.clean_info(data.get("strat_info", {}))
+    return out
+
+
+def _check_lithologies(litho):
+    """The checked {name: {"color", "grain", "pattern"}} of a settings file or a style template."""
+    out = {}
     if not isinstance(litho, dict) or len(litho) > MAX_ITEMS:
         raise ValueError("invalid 'lithologies'")
     for name, item in litho.items():
@@ -108,8 +124,49 @@ def loads(text):
         for k in ("grain", "pattern"):
             if item.get(k) is not None:
                 entry[k] = _text(item[k], k, 64)
-        out["lithologies"][_text(name, "lithology", 256)] = entry
+        out[_text(name, "lithology", 256)] = entry
     return out
+
+
+# ------------------------------------------------------------------ style templates (0.30.3)
+# Only the colours, grain sizes and patterns of the lithologies, apart from the paths and columns of the CSV files.
+STYLE_FORMAT = "borehole-geology-sections-style"
+
+
+def dump_style(lithologies, plugin_version=""):
+    text = json.dumps({"format": STYLE_FORMAT, "version": VERSION, "plugin_version": plugin_version,
+                       "lithologies": _check_lithologies(lithologies)}, ensure_ascii=False, indent=1, allow_nan=False)
+    load_style(text)                       # what is written can always be read back
+    return text
+
+
+def load_style(text):
+    """{lithology: {"color", "grain", "pattern"}} of a style template; ValueError for anything else."""
+    if not isinstance(text, str) or len(text) > MAX_BYTES:
+        raise ValueError("the style template is too large")
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"not a JSON text ({e})") from e
+    if not isinstance(data, dict) or data.get("format") != STYLE_FORMAT:
+        raise ValueError("this is not a style template")
+    if not isinstance(data.get("version"), int) or data["version"] > VERSION:
+        raise ValueError("the style template is from a newer version of the plugin")
+    return _check_lithologies(data.get("lithologies", {}))
+
+
+def match_style(template, names):
+    """Apply a template to the lithologies `names`: ({name: entry} for the names found, ignoring the case and
+    the spaces at the ends, [names of the template that no lithology uses])."""
+    by = {n.strip().lower(): n for n in names}
+    found, unused = {}, []
+    for lit, entry in template.items():
+        real = by.get(lit.strip().lower())
+        if real is None:
+            unused.append(lit)
+        else:
+            found[real] = entry
+    return found, unused
 
 
 # ------------------------------------------------------------------ settings of ONE section (0.29.2)
@@ -127,7 +184,6 @@ _BOOLS = ("unit_labels", "legend_present", "declutter")
 
 def section_key(name):
     """The key of a section in the project: a safe text made of the name (the name itself is kept inside)."""
-    import hashlib
     if not isinstance(name, str) or not name.strip() or len(name) > 120:
         raise ValueError("invalid name of a section")
     safe = re.sub(r"[^A-Za-z0-9_-]+", "_", name.strip())[:40].strip("_") or "s"
@@ -178,11 +234,15 @@ def load_section(text):
     if st.get("label_level") not in LABEL_LEVELS:
         raise ValueError("invalid label level")
     style = {"label_level": st["label_level"],
-             "alpha": _num(st.get("alpha"), "opacity", 0.1, 1.0),
+             "alpha": _num(st.get("alpha", 1.0), "opacity", 0.1, 1.0),
              "hscale": _num(st.get("hscale", 0), "scale", 0, 10_000_000),
              "vexag": _num(st.get("vexag", 0), "vertical exaggeration", 0, 100)}
     if 0 < style["hscale"] < 1:
         raise ValueError("invalid scale")
+    if st.get("sheet", "") not in ("", "a4l", "a4p", "a3l", "a3p"):
+        raise ValueError("invalid sheet")
+    if "sheet" in st:
+        style["sheet"] = st["sheet"]
     for k in _BOOLS:
         if not isinstance(st.get(k, True), bool):
             raise ValueError(f"invalid {k}")

@@ -2,6 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<script>/* clickjacking: the viewer is never shown inside a frame of another page */
+try { if (window.top !== window.self) document.documentElement.style.display = 'none'; } catch (e) { document.documentElement.style.display = 'none'; }</script>
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; object-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; img-src data: blob:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Borehole Geology - 3D viewer</title>
@@ -121,6 +124,7 @@ select{background:var(--box);border:1px solid var(--line);border-radius:4px;padd
 .flab{font-weight:600}
 .lab.sec{font-weight:700;color:#1565c0;font-size:13px}
 body.dark .lab.sec{color:#6ab0ff}
+#toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);max-width:min(560px,90vw);padding:8px 14px;border-radius:6px;background:#343a40;color:#fff;font-size:13px;line-height:1.35;box-shadow:0 2px 10px rgba(0,0,0,.4);z-index:50;display:none;cursor:pointer}
 #smsg{margin:5px 0 0;font-size:12px;min-height:1em}
 #smsg.ok{color:#2b8a3e}#smsg.err{color:#c92a2a}
 #sinfo{margin:4px 0 0;font-size:11px;opacity:.85}
@@ -201,6 +205,12 @@ canvas.picking{cursor:crosshair}
       <div class="row" id="texfrow"><label for="texf" title="Soft fill: the colour under the pattern is made paler (or darker for light lines), so dense patterns stay readable on strong colours">Pattern display</label>
         <select id="texf"><option value="0">Normal</option><option value="1">Soft fill + crisp pattern</option></select></div>
       <label class="chk"><input type="checkbox" id="grid" checked> Grid, bounding box and elevation scale</label>
+    </fieldset>
+
+    <fieldset id="stratbox" style="display:none"><legend>Stratigraphy (youngest first)</legend>
+      <div id="strats"></div>
+      <div class="btns"><button id="uncover" title="Hide the Quaternary cover units to see the pre-Quaternary relief">Uncover Quaternary</button>
+        <button id="stratall">Show all units</button></div>
     </fieldset>
 
     <fieldset><legend>Layers (lithology)</legend>
@@ -337,6 +347,7 @@ canvas.picking{cursor:crosshair}
       <div class="row"><label for="bhsz">Label size</label>
         <select id="bhsz"><option value="small">Small</option><option value="medium">Medium</option><option value="large">Large</option></select></div>
       <label class="chk"><input type="checkbox" id="bhd"> Depth in the labels</label>
+      <label class="chk" title="Many boreholes: names that would overlap or are far away are hidden. Tick to show every name in the view."><input type="checkbox" id="bhall"> All names (also overlapping)</label>
       <div class="row"><input id="bhf" type="text" class="wideinp" placeholder="Filter boreholes by name..." autocomplete="off" spellcheck="false"></div>
       <div class="fl" id="bhlist"></div>
       <div class="btns"><button id="bhfocus" title="Centre the camera on the selected borehole">Focus on selected</button><button id="bhclear">Clear</button></div>
@@ -389,6 +400,14 @@ const SCENE = /*SCENE_JSON*/null;
 const S = SCENE;
 const ORG = (S && S.origin) || [0, 0, 0];
 const $ = id => document.getElementById(id);
+// a message that does not stop the work (instead of alert): a bar at the bottom, closes by a click or by itself
+let toastTimer = 0;
+function note(msg) {
+  let el = document.getElementById('toast');
+  if (!el) { el = document.createElement('div'); el.id = 'toast'; el.setAttribute('role', 'status'); el.onclick = () => { el.style.display = 'none'; }; document.body.appendChild(el); }
+  el.textContent = String(msg); el.style.display = 'block';
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.style.display = 'none'; }, 9000);
+}
 const LANG_KEY = '__borehole_lang__';
 const CSB = (S && S.i18n_cs && typeof S.i18n_cs === 'object') ? S.i18n_cs : null;      // the Czech texts (always in the file)
 let LANG = (S && S.lang) || 'en';
@@ -431,6 +450,7 @@ function keepAndReload() {
   // sessionStorage (this tab and this file only), not window.name, which would follow the tab to other sites
   try { sessionStorage.setItem(FAULT_KEEP, JSON.stringify(window.__getFaults ? window.__getFaults() : [])); } catch (e) { /* the faults of the file are kept */ }
   try { sessionStorage.setItem('__borehole_secs__:', JSON.stringify(window.__getSecs ? window.__getSecs() : [])); } catch (e) { /* the list is lost with the page */ }
+  try { sessionStorage.setItem('__borehole_layers__:', JSON.stringify(window.__getLayerState ? window.__getLayerState() : {})); } catch (e) { /* the layers start as in the file */ }
   try { sessionStorage.setItem('__borehole_views__:', JSON.stringify(window.__getViews ? window.__getViews() : [])); } catch (e) { /* the views are also in localStorage */ }
   location.reload();
 }
@@ -745,7 +765,7 @@ const st = {
   patStr: dnum('pattern_strength', 0.9, 0, 1), soft: DEF.pattern_fill === 'soft',
   edgeKind: S.edge_kinds === 'unit' ? 'unit' : 'all', ghost: false, focus: true,
   sens: dnum('nav_sensitivity', 1, 0.2, 3), invY: DEF.invert_y === true, zcur: true, noBelow: false,
-  bhSize: ['small', 'medium', 'large'].indexOf(DEF.label_size) >= 0 ? DEF.label_size : 'medium', bhDepth: false, bhSel: -1
+  bhSize: ['small', 'medium', 'large'].indexOf(DEF.label_size) >= 0 ? DEF.label_size : 'medium', bhDepth: false, bhAll: false, bhSel: -1
 };
 lithos.forEach(l => { st.vis[l] = true; st.op[l] = 1; });
 (Array.isArray(S.hidden) ? S.hidden : []).forEach(l => { if (l in st.vis) st.vis[l] = false; });
@@ -1086,7 +1106,7 @@ function bhText(i) { const t = traces[i]; return st.bhDepth && t.depth ? t.name 
 function overlay() {
   const showNames = st.bhNames && st.bhMode > 0 && st.bhSize !== 'off';
   // many boreholes: far away the names are only clutter, and names that would overlap on the screen are skipped
-  const crowd = traces.length > 40, farOff = traces.length > 60 && cam.dist > radius() * 6, taken = new Set();
+  const crowd = traces.length > 40 && !st.bhAll, farOff = traces.length > 60 && !st.bhAll && cam.dist > radius() * 6, taken = new Set();
   traces.forEach((t, i) => {
     const el = bhLabels[i], isSel = i === st.bhSel;
     const hide = () => { if (el._h !== true) { el.style.display = 'none'; el._h = true; } };
@@ -1174,6 +1194,7 @@ function pick(px, py) {
   const nx = (px / canvas.width) * 2 - 1, ny = 1 - (py / canvas.height) * 2, nz = depth * 2 - 1;
   const q = [ip[0] * nx + ip[4] * ny + ip[8] * nz + ip[12], ip[1] * nx + ip[5] * ny + ip[9] * nz + ip[13],
     ip[2] * nx + ip[6] * ny + ip[10] * nz + ip[14], ip[3] * nx + ip[7] * ny + ip[11] * nz + ip[15]];
+  if (!q[3] || !isFinite(q[3])) return null;                 // a degenerate matrix
   return {m: meshes[id - 1], p: [q[0] / q[3], q[1] / q[3], q[2] / q[3] / st.zs]};
 }
 window.__pick = pick;
@@ -1424,7 +1445,11 @@ function syncRows() {
   const t = st.sel.length ? st.sel : null;
   $('opinfo').textContent = t ? (T('Selected: ') + (t.length > 3 ? t.length + ' ' + T('layers') : t.join(', '))) : T('Nothing selected - the slider changes all layers');
   const ref = t ? st.op[t[0]] : (order.length ? st.op[order[0]] : 1);
-  $('op').value = Math.round(ref * 100); $('opv').textContent = Math.round(ref * 100) + '%';
+  $('op').value = Math.round(ref * 100);
+  const mixed = t && t.some(l => Math.round(st.op[l] * 100) !== Math.round(ref * 100));      // selected layers differ
+  $('opv').textContent = mixed ? T('mixed') : Math.round(ref * 100) + '%';
+  $('opv').title = mixed ? T('The selected layers have different opacities; the slider sets all of them.') : '';
+  if (window.syncStrat) window.syncStrat();
 }
 function setSel(list) { st.sel = list.slice(); if (!st.sel.length) lastClicked = null; syncRows(); dirty(); }
 function selectLayer(l, add) {
@@ -1435,6 +1460,54 @@ function selectLayer(l, add) {
 }
 function target() { return st.sel.length ? st.sel : order; }
 function showOnly(list) { order.forEach(l => st.vis[l] = list.indexOf(l) >= 0); syncRows(); dirty(); }
+
+// the visibility and the opacity of the layers survive the rebuild of the page (language, lost WebGL context)
+(function layerState() {
+  window.__getLayerState = () => ({ vis: st.vis, op: st.op });
+  let raw = null;
+  try { raw = sessionStorage.getItem('__borehole_layers__:'); sessionStorage.removeItem('__borehole_layers__:'); } catch (e) { raw = null; }
+  if (!raw) return;
+  try {
+    const d = JSON.parse(raw);
+    order.forEach(l => {
+      if (d.vis && typeof d.vis[l] === 'boolean') st.vis[l] = d.vis[l];
+      if (d.op && typeof d.op[l] === 'number' && d.op[l] >= 0 && d.op[l] <= 1) st.op[l] = d.op[l];
+    });
+    if (typeof syncRows === 'function') syncRows();
+  } catch (e) { /* the layers start as in the file */ }
+})();
+
+// stratigraphic units (0.31.3): visibility and opacity of all the lithologies of a unit at once
+(function stratPanel() {
+  const SI = S.strat;
+  if (!SI || !SI.order || !SI.order.length) return;
+  $('stratbox').style.display = '';
+  const box = $('strats'), by = {};
+  SI.order.forEach(u => { by[u] = order.filter(l => SI.unit_of[l] === u); });
+  const eyesU = {};
+  SI.order.forEach(u => {
+    if (!by[u].length) return;
+    const row = document.createElement('div'); row.className = 'lit';
+    const ey = document.createElement('input'); ey.type = 'checkbox'; ey.className = 'ey'; ey.title = T('Show / hide this unit');
+    ey.checked = by[u].some(l => st.vis[l] !== false);
+    ey.onchange = () => { by[u].forEach(l => { st.vis[l] = ey.checked; }); syncRows(); dirty(); };
+    const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = u; nm.title = u;
+    const sl = document.createElement('input'); sl.type = 'range'; sl.min = 5; sl.max = 100; sl.value = 100; sl.style.width = '70px';
+    sl.title = T('Opacity of the unit');
+    sl.oninput = () => { const v = parseInt(sl.value) / 100; by[u].forEach(l => { st.op[l] = v; }); syncRows(); dirty(); };
+    row.append(ey, nm, sl); box.appendChild(row); eyesU[u] = ey;
+  });
+  const sync = () => Object.keys(eyesU).forEach(u => { eyesU[u].checked = by[u].some(l => st.vis[l]); });
+  window.syncStrat = sync;
+  $('uncover').onclick = () => {
+    const cov = SI.cover || [];
+    if (!cov.length) { note(T('No cover unit is known: the Quaternary is detected by its age, or tick Cover for a unit in the plugin (Lithology tab).')); return; }
+    cov.forEach(u => (by[u] || []).forEach(l => { st.vis[l] = false; }));
+    syncRows(); sync(); dirty();
+  };
+  $('stratall').onclick = () => { order.forEach(l => { st.vis[l] = true; }); syncRows(); sync(); dirty(); };
+  box.addEventListener('change', sync);
+})();
 // the list: filter by text and an order (data order = the order in which the lithologies come in the model)
 const dataOrder = lithos.slice(), triCount = {};
 meshes.forEach(m => { triCount[m.litho] = (triCount[m.litho] || 0) + m.nT / 3; });
@@ -1488,13 +1561,17 @@ $('shot').onclick = () => {
     items.forEach((it, n) => {
       const y = y0 + pad + rowH * (n + 1) + rowH / 2;
       if (y > canvas.height - 12 * k) return;
+      if (it[1] === null) {
+        x.fillStyle = cs.color; x.font = 'bold ' + fs + 'px "Segoe UI", system-ui, sans-serif';
+        x.fillText(it[0], x0 + pad, y, wmax - pad * 2); x.font = fs + 'px "Segoe UI", system-ui, sans-serif'; return;
+      }
       x.fillStyle = it[1]; x.fillRect(x0 + pad, y - 7 * k, 14 * k, 14 * k);
       x.strokeStyle = '#888'; x.strokeRect(x0 + pad, y - 7 * k, 14 * k, 14 * k);
       x.fillStyle = cs.color; x.fillText(it[0], x0 + pad + 20 * k, y, wmax - pad * 2 - 20 * k);
     });
   }
   out.toBlob(b => {
-    if (!b) { alert(T('The image could not be created (the canvas is too large for this GPU).')); return; }
+    if (!b) { note(T('The image could not be created (the canvas is too large for this GPU).')); return; }
     const a = document.createElement('a'); a.href = URL.createObjectURL(b);
     a.download = ((S.title || 'model3d').replace(/[^\w\-]+/g, '_')) + '.png';
     document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
@@ -1762,16 +1839,16 @@ $('fimp').onclick = () => $('ffile').click();
 $('ffile').onchange = e => {
   const file = e.target.files && e.target.files[0]; e.target.value = '';       // the same file can be chosen again
   if (!file) return;
-  if (file.size > 2e6) { alert(T('The file is too large for a list of faults (more than 2 MB).')); return; }
+  if (file.size > 2e6) { note(T('The file is too large for a list of faults (more than 2 MB).')); return; }
   const rd = new FileReader();
-  rd.onerror = () => alert(T('The file could not be read.'));
+  rd.onerror = () => note(T('The file could not be read.'));
   rd.onload = () => {
     let list = null;
     try { const d = JSON.parse(String(rd.result)); list = Array.isArray(d) ? d : (d && d.faults); } catch (err) { list = null; }
-    if (!Array.isArray(list)) { alert(T('This is not a file of faults (expected the output of \u201cExport faults\u201d).')); return; }
+    if (!Array.isArray(list)) { note(T('This is not a file of faults (expected the output of \u201cExport faults\u201d).')); return; }
     const room = Math.max(0, 200 - faults.length), take = list.filter(r => r && typeof r === 'object').slice(0, room);
     take.forEach(r => addFault(r));                                           // addFault checks every value (normFault)
-    if (take.length < list.length) alert(T('Imported ') + take.length + T(' of ') + list.length + T(' faults (at most 200 faults, others were skipped).'));
+    if (take.length < list.length) note(T('Imported ') + take.length + T(' of ') + list.length + T(' faults (at most 200 faults, others were skipped).'));
   };
   rd.readAsText(file);
 };
@@ -2104,7 +2181,10 @@ const secs = []; let secSeqN = 0, secCur = null;
 const mlMsg = (txt, kind) => { const e = $('mlmsg'); e.textContent = txt || ''; e.className = kind || ''; };
 function mlUnique(name, self) {
   const base = (name || '').trim().slice(0, 70) || 'Section'; let n = base, k = 1;
-  while (secs.some(s => s !== self && s.name.toLowerCase() === n.toLowerCase())) n = base + ' (' + (++k) + ')';
+  while (secs.some(s => s !== self && s.name.toLowerCase() === n.toLowerCase())) {
+    const tail = ' (' + (++k) + ')';
+    n = base.slice(0, 80 - tail.length) + tail;
+  }
   return n;
 }
 function mlFree(s) {
@@ -2192,7 +2272,7 @@ $('mlcsv').onclick = () => {
   csvSave(rows, 'sections.csv'); mlMsg(T('File saved.'), 'ok');
 };
 $('flcsv').onclick = () => {
-  const fl = secFaultList(); if (!fl.length) { alert(T('There is no visible fault.')); return; }
+  const fl = secFaultList(); if (!fl.length) { note(T('There is no visible fault.')); return; }
   const rows = [['name', 'dip_deg', 'dip_direction_deg', 'x_1', 'y_1', 'z_top_1', 'x_2', 'y_2', 'z_top_2', 'z_bottom_1', 'z_bottom_2']];
   fl.forEach(f => { const c = f.corners; rows.push([f.name, r2(f.dip), r2(f.dip_direction), r2(c[0][0]), r2(c[0][1]), r2(c[0][2]), r2(c[1][0]), r2(c[1][1]), r2(c[1][2]), r2(c[3][2]), r2(c[2][2])]); });
   csvSave(rows, 'faults.csv');
@@ -2201,7 +2281,7 @@ $('flcsv').onclick = () => {
 // ------------------------------------------------------------------ card "2D sections" (0.30.4): the section is shown
 // here (the model is cut in QGIS and the polygons come back through the bridge) or opened in QGIS
 (function () {
-  const svEsc = t => String(t).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+  const svEsc = t => String(t).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   const tab3 = $('tab3d'), tab2 = $('tab2d'), view = $('secview');
   function showTab(two) { view.classList.toggle('on', two); tab2.classList.toggle('on', two); tab3.classList.toggle('on', !two); if (two) svFill(); }
   tab3.onclick = () => showTab(false); tab2.onclick = () => showTab(true);
@@ -2338,7 +2418,9 @@ function mlSeries(mode, base, spacing, from, to, length) {      // [{label, line
     nx = -(B[1] - A[1]) / c; ny = (B[0] - A[0]) / c;
   } else {
     if (!isFinite(length) || length <= 0) return T('The length of the sections must be a positive number.');
+    if (hi < lo - 1e-9) return T('The end of the range is before its start.');
     hi = Math.min(hi, total); lo = Math.max(lo, 0);
+    if (hi < lo - 1e-9) return T('The station range lies outside the base line.');
   }
   if (hi < lo - 1e-9) return T('The end of the range is before its start.');
   const count = Math.floor((hi - lo) / spacing + 1e-9) + 1;
@@ -2530,6 +2612,7 @@ $('bhfocus').onclick = () => { if (st.bhSel >= 0) focusBh(st.bhSel); };
 $('bhclear').onclick = () => selectBh(-1);
 $('bhsz').value = st.bhSize; labelsDiv.className = st.bhSize === 'small' ? 'sz-s' : st.bhSize === 'large' ? 'sz-l' : '';
 $('bhsz').onchange = e => { st.bhSize = e.target.value; labelsDiv.className = st.bhSize === 'small' ? 'sz-s' : st.bhSize === 'large' ? 'sz-l' : ''; dirty(); };
+$('bhall').onchange = e => { st.bhAll = e.target.checked; dirty(); };
 $('bhd').onchange = e => { st.bhDepth = e.target.checked; bhLabels.forEach((el, i) => { el.textContent = bhText(i); el._x = null; }); dirty(); };
 if (!traces.length) { ['bhsz', 'bhd', 'bhf', 'bhfocus', 'bhclear'].forEach(id => { $(id).disabled = true; }); }
 
@@ -2625,7 +2708,7 @@ function refreshViews() {
   ['vupd', 'vren', 'vdel'].forEach(id => { $(id).disabled = vSel === null; });
 }
 $('vsave').onclick = () => {
-  if (views.length >= 100) { alert(T('At most 100 views can be saved.')); return; }
+  if (views.length >= 100) { note(T('At most 100 views can be saved.')); return; }
   const v = viewRec(camState(), $('vname').value.trim() || 'View ' + (vSeq + 1)); if (!v) return;
   views.push(v); vSel = v.id; $('vname').value = v.name; saveViews(); refreshViews();
 };
@@ -2642,15 +2725,15 @@ $('vexp').onclick = () => {
 $('vimp').onclick = () => $('vfile').click();
 $('vfile').onchange = e => {
   const file = e.target.files && e.target.files[0]; e.target.value = ''; if (!file) return;
-  if (file.size > 2e6) { alert(T('The file is too large for a list of views (more than 2 MB).')); return; }
+  if (file.size > 2e6) { note(T('The file is too large for a list of views (more than 2 MB).')); return; }
   const rd = new FileReader();
-  rd.onerror = () => alert(T('The file could not be read.'));
+  rd.onerror = () => note(T('The file could not be read.'));
   rd.onload = () => {
     let list = null;
     try { const d = JSON.parse(String(rd.result)); list = Array.isArray(d) ? d : (d && d.views); } catch (err) { list = null; }
-    if (!Array.isArray(list)) { alert(T('This is not a file of views (expected the output of “Export views”).')); return; }
+    if (!Array.isArray(list)) { note(T('This is not a file of views (expected the output of “Export views”).')); return; }
     let n = 0; list.forEach(r => { if (views.length < 100) { const v = viewRec(r); if (v) { views.push(v); n++; } } });
-    if (n < list.length) alert(T('Imported ') + n + T(' of ') + list.length + T(' views (invalid ones and those over 100 were skipped).'));
+    if (n < list.length) note(T('Imported ') + n + T(' of ') + list.length + T(' views (invalid ones and those over 100 were skipped).'));
     saveViews(); refreshViews();
   };
   rd.readAsText(file);
@@ -2671,7 +2754,18 @@ window.addEventListener('resize', dirty);
 if (window.ResizeObserver) new ResizeObserver(dirty).observe($('stage'));
 // the legend on the model: the visible lithologies with their current colours (rebuilt only when it changes)
 let legSig = null;
-function legendItems() { return order.filter(l => st.vis[l]).map(l => [l, colors[l].slice(0, 7)]); }
+function legendItems() {                                    // 0.31.3: in the stratigraphic order, under the unit headers
+  const vis = order.filter(l => st.vis[l] && l !== 'Borehole'), SI = S.strat;   // the borehole pillars are no rock
+  if (!SI || !SI.order || !SI.order.length) return vis.map(l => [l, colors[l].slice(0, 7)]);
+  const out = [], UO = SI.units_of || {};
+  SI.order.forEach(u => {
+    const ls = vis.filter(l => UO[l] ? UO[l].indexOf(u) >= 0 : SI.unit_of[l] === u);   // 0.31.15: every unit of a lithology
+    if (!ls.length) return;
+    out.push([u, null]); ls.forEach(l => out.push([l, colors[l].slice(0, 7)]));
+  });
+  vis.filter(l => !SI.unit_of[l]).forEach(l => out.push([l, colors[l].slice(0, 7)]));
+  return out;
+}
 function updateLegend() {
   const items = st.legend ? legendItems() : [], sig = items.map(x => x.join('=')).join('|');
   if (sig === legSig) return;
@@ -2681,8 +2775,9 @@ function updateLegend() {
   const t = document.createElement('div'); t.className = 'ttl'; t.textContent = T('Legend'); el.appendChild(t);
   items.forEach(([l, c]) => {
     const r = document.createElement('div'); r.className = 'lg';
-    const sw = document.createElement('span'); sw.className = 'sw'; sw.style.background = c;
     const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = l;
+    if (c === null) { nm.style.fontWeight = '600'; r.append(nm); el.appendChild(r); return; }
+    const sw = document.createElement('span'); sw.className = 'sw'; sw.style.background = c;
     r.append(sw, nm); el.appendChild(r);
   });
 }

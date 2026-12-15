@@ -47,6 +47,9 @@ def _compiled(lang):
     return _templates[lang]
 
 
+MAX_TEMPLATE_LEN = 1500            # longer texts are never matched against the {} templates (0.30.13)
+
+
 def translate(text, lang=None):
     """The text in the language (the current one by default); the unchanged text when there is no translation."""
     lang = lang or _state["lang"]
@@ -59,7 +62,7 @@ def translate(text, lang=None):
     out = table.get(text)
     if out is None:
         out = text
-        for rx, val in _compiled(lang):
+        for rx, val in (_compiled(lang) if len(text) <= MAX_TEMPLATE_LEN else ()):     # no backtracking on long texts
             m = rx.match(text)
             if m:
                 try:
@@ -74,6 +77,11 @@ def translate(text, lang=None):
 
 
 tr = translate
+
+
+def viewer_bundle_cs():
+    """The Czech texts of the 3D viewer (the viewer can switch to them by itself)."""
+    return dict(_VIEWER.get("cs", {}))
 
 
 def viewer_bundle(lang=None):

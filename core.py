@@ -18,13 +18,16 @@ from qgis.PyQt.QtGui import QColor, QBrush, QPen, QPolygonF, QFont, QPainterPath
 from qgis.PyQt.QtWidgets import QGraphicsScene
 from qgis.core import (
     QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsProject, QgsFeature, QgsGeometry,
-    QgsPoint, QgsPointXY, QgsVectorLayer, QgsMessageLog, Qgis,
+    QgsPoint, QgsPointXY, QgsVectorLayer, QgsMessageLog, Qgis, QgsVectorFileWriter, QgsRelation,
 )
 
 from . import accel as _accel
 from . import edits as _edits
 from . import patterns as _patterns
 from . import section_labels as _sl
+from . import legend as _legend
+from . import xlsx
+from . import strat_sequence
 
 LOG_TAG = "Borehole Geology"
 
@@ -63,10 +66,15 @@ def progress(done=None, total=None, text=None):
 _GEOM_ISSUES = {}          # message -> number of occurrences since the last take_geometry_issues()
 
 
+_GEOM_MORE = "(more problems of other kinds than the listed ones - see the QGIS message log)"
+
+
 def geometry_issue(msg):
     """A geometric correction failed and the uncorrected geometry was kept: write it to the QGIS
     log at once and remember it, so that the dialog can tell the user (take_geometry_issues)."""
     if msg not in _GEOM_ISSUES and len(_GEOM_ISSUES) >= 20:
+        _GEOM_ISSUES[_GEOM_MORE] = _GEOM_ISSUES.get(_GEOM_MORE, 0) + 1     # counted, the dialog says so (0.31.19)
+        log_warning(msg)
         return
     if msg not in _GEOM_ISSUES:
         log_warning(msg)
@@ -218,7 +226,7 @@ def crs_authid(crs_key, zone=None, south=False):
 
 
 _GEOGRAPHIC_TO_UTM_KEY = {"EPSG:4617": "utm_nad83_csrs", "EPSG:6318": "utm_nad83_2011",
-                           "EPSG:4152": "utm_nad83_harn"}
+                          "EPSG:4152": "utm_nad83_harn"}
 
 
 def utm_authid_and_note(lon, lat, src_authid):
@@ -388,11 +396,13 @@ def is_blank_header(name):
     return bool(_BLANK_HEADER_RE.match(name or ""))
 
 
-def read_table(path, delimiter=None, max_rows=None, max_bytes=MAX_TABLE_BYTES):
+def read_table(path, delimiter=None, max_rows=None, max_bytes=MAX_TABLE_BYTES, sheet=None):
     """Return (header, rows). Auto-detects encoding (UTF-8, UTF-16 with BOM, cp1250, latin-1);
     delimiter=None -> auto.  max_rows=N reads only the beginning of the file (header + at most
     N rows) - enough for a preview of the column names of a big file.  A file larger than
     max_bytes (when read whole) or a binary file (NUL bytes) is rejected."""
+    if xlsx.is_xlsx(path):                    # 0.31.8: a sheet of an Excel workbook (the delimiter is not used)
+        return _table_from_rows(xlsx.read_rows(path, sheet, max_rows), path, max_rows)
     try:
         fh = open(path, "rb")                 # open first, then check the descriptor (no TOCTOU)
     except OSError as e:
@@ -469,6 +479,11 @@ def read_table(path, delimiter=None, max_rows=None, max_bytes=MAX_TABLE_BYTES):
         raise ValueError(f"Not a valid CSV table ({e}): {path}") from e
     finally:
         text = None
+    return _table_from_rows(rows, path, max_rows)
+
+
+def _table_from_rows(rows, path, max_rows):
+    """(header, rows) from the rows of a CSV file or of a sheet."""
     if not rows:
         raise ValueError("File is empty: " + path)
     if max_rows is not None:
@@ -542,6 +557,7 @@ def _garbled_rx(word):
 
 
 _STRAT_STEMS = {"jura": "jur"}          # jurasky is not "jura" + ending: the adjective is jursky
+MAX_STRAT_TEXT = 512                    # characters of a stratigraphy cell that are examined
 MAX_STRAT_WORD = 64                     # no period name is longer: longer "words" are not examined
 
 
@@ -563,7 +579,7 @@ def parse_strat(text):
 
     Upper / lower case and diacritics are ignored (é = e, ř = r, ...).  A letter that was
     lost or garbled by a machine error ('k?ida', 'kida') is tolerated as well."""
-    t = _norm(str(text).replace("\ufffd", "?"))
+    t = _norm(str(text)[:MAX_STRAT_TEXT].replace("\ufffd", "?"))     # a period name is never thousands of characters
     if not t:
         return None
     found = []
@@ -767,6 +783,7 @@ def build_boreholes(h1, r1, m1, h2, r2, m2, crs_key="sjtsk", utm_zone=None, utm_
             raise ValueError(f"Layers file: no column selected for '{key}'.")
     warnings, bhs, bad_strat = _Warnings(), {}, set()
     n_unsigned = 0                     # S-JTSK rows written without the minus sign (it is added)
+    n_mixed = 0                        # S-JTSK rows with one negative and one positive coordinate
     n_swapped = 0                      # S-JTSK rows with |X| < |Y| (the columns are probably swapped)
     n_cut = 0                          # names cut to MAX_NAME_LEN
     az_idx = m1.get("azimuth", -1)
@@ -824,15 +841,20 @@ def build_boreholes(h1, r1, m1, h2, r2, m2, crs_key="sjtsk", utm_zone=None, utm_
             if dip is None:
                 warnings.append(f"Boreholes file, line {n} ({name}): invalid dip/deviation '{raw_dip}' - assumed 0")
                 dip = 0.0
-            elif dip < 0.0 or dip > 90.0:
-                warnings.append(f"Boreholes file, line {n} ({name}): dip/deviation {dip:g} outside 0..90 deg - clamped")
-                dip = min(max(dip, 0.0), 90.0)
-            if dip > 89.0:                    # cos(90 deg) = 0: the hole would collapse to zero height
-                warnings.append(f"Boreholes file, line {n} ({name}): dip/deviation {dip:g} deg - limited to 89 deg")
-                dip = 89.0
-            if dip > 85.0:
-                warnings.append(f"Boreholes file, line {n} ({name}): nearly horizontal borehole "
-                                f"(dip {dip:g} deg) - the 2D section uses at most 85 deg")
+            else:
+                shown = dip                       # one warning per borehole, not one per rule (0.31.9)
+                notes = []
+                if dip < 0.0 or dip > 90.0:
+                    notes.append("outside 0..90 deg - clamped")
+                    dip = min(max(dip, 0.0), 90.0)
+                if dip > 89.0:                    # cos(90 deg) = 0: the hole would collapse to zero height
+                    notes.append("limited to 89 deg")
+                    dip = 89.0
+                if dip > 85.0:
+                    notes.append("nearly horizontal, the 2D section uses at most 85 deg")
+                if notes:
+                    warnings.append(f"Boreholes file, line {n} ({name}): dip/deviation {shown:g} deg - "
+                                    + "; ".join(notes))
 
         # geographic systems are in degrees, projected ones (S-JTSK, ETRS89 / UTM 33N) in metres
         if src.isGeographic():
@@ -857,6 +879,8 @@ def build_boreholes(h1, r1, m1, h2, r2, m2, crs_key="sjtsk", utm_zone=None, utm_
                             "outside the valid range - skipped")
             continue
         if crs_key == "sjtsk":
+            if (sx < 0) != (sy < 0) and sx != 0 and sy != 0:
+                n_mixed += 1
             qx, qy = sy, sx
             if qx > 0 or qy > 0:
                 n_unsigned += 1
@@ -932,7 +956,7 @@ def build_boreholes(h1, r1, m1, h2, r2, m2, crs_key="sjtsk", utm_zone=None, utm_
                 warnings.append(f"{bh.name}: the first layer starts at {bh.layers[0].top} m, "
                                 f"nothing is described from the surface to that depth")
             n_issue = 0
-            for _a, b in zip(bh.layers, bh.layers[1:]):
+            for b in bh.layers[1:]:
                 problem = None
                 if b.top < running_bottom - 1e-6:
                     problem = f"{bh.name}: overlapping layers at {b.top} m"
@@ -957,6 +981,9 @@ def build_boreholes(h1, r1, m1, h2, r2, m2, crs_key="sjtsk", utm_zone=None, utm_
     if n_cut:
         warnings.append(f"{n_cut} borehole or lithology name(s) longer than {MAX_NAME_LEN} "
                         "characters were cut")
+    if n_mixed:
+        warnings.append(f"S-JTSK: {n_mixed} borehole(s) have one negative and one positive coordinate; "
+                        "both were made negative (the sign is probably a typing mistake)")
     if n_swapped:
         warnings.append(f"S-JTSK: {n_swapped} borehole(s) have |X| smaller than |Y|; in the Czech Republic and "
                         "Slovakia |X| (about 0.93-1.35 million) is always larger than |Y| - the columns X and Y "
@@ -1036,8 +1063,8 @@ _PALETTE = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b",
 _COLOUR_WORDS = [
     (r"\b(red|cerven\w*)\b", "#c0463c"), (r"\b(green|zelen\w*)\b", "#60a850"),
     (r"\b(yellow|zlut\w*)\b", "#ebd750"), (r"\b(brown|hned\w*)\b", "#8b5a2b"),
-    (r"\b(blue|modr\w*)\b", "#5a8cc8"), (r"\b(grey|gray|sed[yaei]|sedou)\b", "#969696"),
-    (r"\b(white|bil[yaeu])\b", "#f0f0eb"), (r"\b(black|cern[yaeu])\b", "#1e1e1e"),
+    (r"\b(blue|modr\w*)\b", "#5a8cc8"), (r"\b(grey|gray|sed[yaei]\w{0,3}|sedou)\b", "#969696"),
+    (r"\b(white|bil[yaeu]\w{0,3})\b", "#f0f0eb"), (r"\b(black|cern[yaeu]\w{0,3})\b", "#1e1e1e"),
     (r"\b(orange|oranz\w*)\b", "#f09632"), (r"\b(pink|ruzov\w*)\b", "#e696aa"),
     (r"\b(purple|violet|fialov\w*)\b", "#966eaa"), (r"\b(beige|bezov\w*)\b", "#e1cda5"),
     (r"\b(olive|olivov\w*)\b", "#8c8c3c"),
@@ -1227,6 +1254,7 @@ def project_boreholes(points, boreholes, max_offset, min_gap=0.0):
                 d_top = line.lineLocatePoint(g_top)
                 d_bot = line.lineLocatePoint(g_bot)
             d_mid = 0.5 * (d_top + d_bot)
+
             def trace_path(md, b=b):        # point of the hole at md projected on the broken line
                 x, y, _ = b.point_at(md)
                 g = QgsGeometry.fromPointXY(QgsPointXY(x, y))
@@ -1308,6 +1336,14 @@ def _forced_pairs(pairs):
     return set(keep)
 
 
+def _climb(p, z0):
+    """Elevation lost per metre along the hole (a number), or - for a hole whose trace bends with the section
+    line, where z_at(md) is not linear - the function md -> elevation itself."""
+    if getattr(p, "path", None) is not None:
+        return p.z_at
+    return z0 - p.z_at(1.0)
+
+
 def align_layers(LA, LB, zA, zB, edit=None, ca=1.0, cb=1.0):
     """Order-preserving, non-crossing correlation of two layer sequences.
 
@@ -1340,7 +1376,11 @@ def align_layers(LA, LB, zA, zB, edit=None, ca=1.0, cb=1.0):
     def dz(i, j):
         # elevation of the layer middles: ca / cb = metres of elevation per metre along the hole
         # (1 for a vertical one), so an inclined hole is compared by elevation, not by length
-        return abs((zA - ca * mid(LA[i])) - (zB - cb * mid(LB[j])))
+        # (0.31.16) a number = elevation lost per metre; for a hole on a broken line a function md -> elevation,
+        # because z_at(md) is not linear there
+        za = ca(mid(LA[i])) if callable(ca) else zA - ca * mid(LA[i])
+        zb = cb(mid(LB[j])) if callable(cb) else zB - cb * mid(LB[j])
+        return abs(za - zb)
 
     def w(i, j):
         return 1.0 + 0.4 / (1.0 + dz(i, j))
@@ -1493,7 +1533,7 @@ def fence_polygons(LA, LB, zA, zB, xa, xb, YA, YB, curvature=0.6, roundness=0.6,
     pairs_out: a list that receives (id(layer A), id(layer B)) of the pairs used.
     The polygons are (points, litho, age) or (points, litho, age, meta) - meta says what the
     polygon is (("pair", id A, id B), ("lens", id), ...) for the editing tools."""
-    if not LA or not LB:
+    if not LA or not LB or abs(xb - xa) <= 1e-9:      # no columns, or both at the same place (no division by 0)
         return []
     pairs = sorted(align_layers(LA, LB, zA, zB, edit, ca, cb))
     if pairs_out is not None:
@@ -2112,6 +2152,8 @@ def _no_overlap(items):
                     g = g.makeValid()
                     if g.isNull():
                         failed = "makeValid()"
+                if failed is None and g.isEmpty():      # a thin wedge that collapsed: nothing to draw or to cut
+                    continue
                 if failed is None:
                     box = g.boundingBox()
                     near = [pg for pb, pg in prior if pb.intersects(box)]
@@ -2457,7 +2499,7 @@ def correlation_polygons(proj, LAY, X, Y, cw, curvature=0.6, roundness=0.6,
 
         LAk, LBk = LAY[id(a.bh)], LAY[id(b.bh)]
         zA0, zB0 = a.z_at(0.0), b.z_at(0.0)
-        cA, cB = zA0 - a.z_at(1.0), zB0 - b.z_at(1.0)      # elevation lost per metre along the hole
+        cA, cB = _climb(a, zA0), _climb(b, zB0)            # elevation lost per metre along the hole
         faulted = k in faults
         pe = edits.resolve(a.bh.name, LAk, b.bh.name, LBk) if edits is not None else None
         sec = qsec = None
@@ -2497,7 +2539,7 @@ def correlation_polygons(proj, LAY, X, Y, cw, curvature=0.6, roundness=0.6,
         xa, xb, YA, YB, sec, faulted, qsec, matched, x_A, x_B, y_cross_hi, y_cross_lo, pe, plist = fc
         LA, LB = LAY[id(proj[k].bh)], LAY[id(proj[k + 1].bh)]
         zA, zB = proj[k].z_at(0.0), proj[k + 1].z_at(0.0)
-        cA, cB = zA - proj[k].z_at(1.0), zB - proj[k + 1].z_at(1.0)
+        cA, cB = _climb(proj[k], zA), _climb(proj[k + 1], zB)
         idkey = {id(L): _edits.layer_key(proj[k].bh.name, L) for L in LA}
         idkey.update({id(L): _edits.layer_key(proj[k + 1].bh.name, L) for L in LB})
 
@@ -2650,7 +2692,8 @@ def _missing_edits(proj, LAY, edits):
 def _section_bounds(proj):
     """(d0, d1, zmax, zmin) accounting for collar and inclined bottom positions."""
     if not proj:
-        raise ValueError("No borehole lies near the section line - there is nothing to draw.")
+        raise ValueError("No borehole lies near the section line - there is nothing to draw. "
+                         "Draw the line closer to the boreholes or increase the corridor width.")
     ds = [d for p in proj for d in (p.d_top, p.d_bot)]
     d0, d1 = min(ds), max(ds)
     zmax = max(p.z_at(0.0) for p in proj)
@@ -2721,7 +2764,7 @@ def section_ext(polys, faults, proj, length, title="3D model section", ties=None
             "bounds": (min(ds), max(ds), zmax, zmin), "correlate": False}
 
 
-def edit_fault_line(fl, dip=None, shift=0.0, name=None, zlim=None):
+def edit_fault_line(fl, dip=None, shift=0.0, name=None):
     """A fault line of a 3D-model section (section_ext) with another apparent dip, moved along the section by
     `shift` metres and/or renamed (0.29.2).  The line keeps its elevations (its upper and lower end) and its
     side (the sign of the horizontal run); dip = None keeps the dip; 90 gives a vertical line.  The original
@@ -2753,13 +2796,18 @@ def hatch_brush(code, color=None):
 # layers and of their hatching (1 = opaque, the hatching keeps its slightly lighter 0.85 relative to it).
 LABEL_LEVELS = ("full", "compact", "minimal")
 SECTION_STYLE = {"label_level": "full", "alpha": 1.0, "hscale": 0, "unit_labels": False,
-                 "legend_present": True, "declutter": True}
+                 "legend_present": True, "declutter": True,
+                 # set by the Lithology tab (0.31.x); the defaults here keep a section drawn without the dialog
+                 # (a test, a script) from inheriting the values of a section drawn before
+                 "strat_show": None, "strat_names": False, "cover_units": None, "legend_pos": "right",
+                 "strat_order": None, "legend_group": True, "legend_cols": 1, "strat_width": 2.6}
 
 
-def set_section_style(label_level="full", alpha=1.0, hscale=0, unit_labels=True, legend_present=True,
+def set_section_style(label_level="full", alpha=1.0, hscale=0, unit_labels=False, legend_present=True,
                       declutter=True):
     """hscale = the print scale N of 1 : N (0 = the section is fitted to the window); unit_labels = names of the
-    geological units inside the polygons; legend_present = only the lithologies drawn in the section;
+    geological units inside the polygons (switched off for good since 0.30.4: the names are in the legend, so
+    the value is ignored); legend_present = only the lithologies drawn in the section;
     declutter = labels moved apart so that they do not overlap."""
     SECTION_STYLE["label_level"] = label_level if label_level in LABEL_LEVELS else "full"
     try:
@@ -3034,7 +3082,15 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
             shapes.sort(key=lambda s_: -abs(_ring_area(s_[0][0])))
         else:
             shapes = [([pts], lit, age) for pts, lit, age in polys]
+        shown_units = SECTION_STYLE.get("strat_show")           # 0.31.3: Dim unselected stratigraphy
+        age_unit = {}
+        if shown_units:
+            for p_ in proj:
+                for L_ in LAY[id(p_.bh)]:
+                    if L_.age is not None:
+                        age_unit.setdefault(L_.age, strat_sequence.unit_of(L_))
         for rings, lit, _age in shapes:
+            dim = bool(shown_units) and bool(age_unit.get(_age)) and age_unit[_age] not in shown_units
             c = QColor(colors.get(lit, QColor(Qt.GlobalColor.gray)))
             c.setAlpha(170)
             shape = QPainterPath()                 # even-odd fill: the holes stay open
@@ -3043,8 +3099,9 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
                 shape.closeSubpath()
             it = scene.addPath(shape, QPen(c.darker(150), 0.6), QBrush(c))
             it.setZValue(0)
-            it.setOpacity(SECTION_STYLE["alpha"])
-            add_hatch(lambda b, shape=shape: scene.addPath(shape, no_pen, b), lit, 0.5)
+            it.setOpacity(SECTION_STYLE["alpha"] * (0.18 if dim else 1.0))
+            if not dim:
+                add_hatch(lambda b, shape=shape: scene.addPath(shape, no_pen, b), lit, 0.5)
         for n_f, fpts in enumerate(flines, start=1):
             pen = QPen(QColor(170, 0, 0), 2.6)
             for (xa_, ya_), (xb_, yb_) in zip(fpts, fpts[1:]):
@@ -3125,7 +3182,7 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
                 text(info_lbl, x_top, Y(zmin) + 22, 7, move={"prio": 3, "shift": "v", "dir": 1})
 
     # interfaces between stratigraphic sequences of different age
-    strat_pen = QPen(QColor(30, 30, 30), 2.6)
+    strat_pen = QPen(QColor(30, 30, 30), float(SECTION_STYLE.get("strat_width", 2.6)))
     strat_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
     strat_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
     cols, col_layers = [], []
@@ -3149,6 +3206,12 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
                     it.setZValue(3)
                     strat_items.append(it)
                     strat_found = True
+                    if SECTION_STYLE.get("strat_names"):         # 0.31.3: the units above and below the boundary
+                        u1, u2 = strat_sequence.unit_of(L1), strat_sequence.unit_of(L2)
+                        if u1:
+                            strat_items.append(text(u1, pR[0] + 3, pR[1] - 11, 7, "l"))
+                        if u2:
+                            strat_items.append(text(u2, pR[0] + 3, pR[1] + 1, 7, "l"))
         try:
             for line in age_boundary_lines(list(polys) + cols):
                 path = QPainterPath()
@@ -3162,6 +3225,37 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
         except Exception as e:
             # stratigraphic boundary lines are optional decoration; the section is still drawn
             log_warning(f"Stratigraphic boundary lines skipped: {type(e).__name__}: {e}")
+
+    # 0.31.5: the boundary between the cover and the bedrock, found from the position in the stratigraphic sequence
+    cover_set = SECTION_STYLE.get("cover_units")
+    if cover_set:
+        try:
+            age_unit_all = {}
+            for p_ in proj:
+                for L_ in LAY[id(p_.bh)]:
+                    if L_.age is not None:
+                        age_unit_all.setdefault(L_.age, strat_sequence.unit_of(L_))
+            cls_items = []
+            for it_ in list(polys) + cols:
+                u_ = age_unit_all.get(it_[2], "")
+                cls_items.append((it_[0], it_[1], None if not u_ else ((0, 0) if u_ in cover_set else (1, 1))))
+            bed_pen = QPen(QColor(150, 75, 0), float(SECTION_STYLE.get("strat_width", 2.6)) + 1.0)
+            bed_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            first = True
+            for line in age_boundary_lines(cls_items):
+                path = QPainterPath()
+                path.moveTo(line[0][0], line[0][1])
+                for (px, py) in line[1:]:
+                    path.lineTo(px, py)
+                it = scene.addPath(path, bed_pen)
+                it.setZValue(3)
+                strat_items.append(it)
+                if first:
+                    strat_items.append(text("Bedrock surface", line[0][0] + 4, line[0][1] - 12, 8, "l", True,
+                                            QColor(150, 75, 0)))
+                    first = False
+        except Exception as e:
+            log_warning(f"The bedrock surface line was skipped: {type(e).__name__}: {e}")
 
     # correlation links and marks of suppressed lenses (editing tools)
     links, link_items, mark_items = [], [], []
@@ -3200,18 +3294,33 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
 
     # legend
     lx, ly = xr + 25, Y(zmax)
+    if SECTION_STYLE.get("legend_pos") == "below":              # 0.31.3: the legend under the section
+        br = scene.itemsBoundingRect()
+        lx, ly = br.left() + 20, br.bottom() + 45
     text("Legend", lx, ly - 20, 9, "l", True)
     used = _sl.present_lithologies(
         [L.litho for p in proj for L in LAY[id(p.bh)]],
         [lit_ for _r, lit_, _a in shapes] + [lit_ for _pts, lit_, _a in polys] + [e[1] for e in ext_polys],
         list(colors), SECTION_STYLE["legend_present"])
-    for i, lit in enumerate(used):
-        scene.addRect(lx, ly + i * 20, 18, 14, QPen(Qt.GlobalColor.black, 0.8),
-                      QBrush(colors.get(lit, QColor(Qt.GlobalColor.gray))))
-        add_hatch(lambda b, i=i: scene.addRect(lx, ly + i * 20, 18, 14, no_pen, b), lit, 0.5)
-        text(lit, lx + 24, ly + i * 20 - 1, 9, "l")
+    spec = _legend.build(used, [L for p in proj for L in LAY[id(p.bh)]], SECTION_STYLE.get("strat_order"),
+                         SECTION_STYLE.get("legend_group", True))     # 0.31.1: sequence order, unit headers
+    used = spec.lithologies()
+    n_ent = len(spec.entries)
+    n_cols = max(1, min(4, int(SECTION_STYLE.get("legend_cols", 1) or 1)))
+    per_col = max(1, -(-n_ent // n_cols))
+    col_w = 24 + 6.5 * max([len(str(n)) for _k, n in spec.entries] or [10]) + 20
+    for n_e, (kind, name) in enumerate(spec.entries):
+        cx, row = lx + (n_e // per_col) * col_w, n_e % per_col
+        if kind == _legend.HEAD:
+            text(name, cx, ly + row * 20 - 1, 9, "l", True)
+        else:
+            scene.addRect(cx, ly + row * 20, 18, 14, QPen(Qt.GlobalColor.black, 0.8),
+                          QBrush(colors.get(name, QColor(Qt.GlobalColor.gray))))
+            add_hatch(lambda b, row=row, cx=cx: scene.addRect(cx, ly + row * 20, 18, 14, no_pen, b), name, 0.5)
+            text(name, cx + 24, ly + row * 20 - 1, 9, "l")
+    row = min(per_col, n_ent)
     if strat_found:
-        yy = ly + len(used) * 20 + 8
+        yy = ly + row * 20 + 8
         strat_items.append(scene.addLine(lx, yy + 7, lx + 18, yy + 7, strat_pen))
         strat_items.append(text("Stratigraphic boundary", lx + 24, yy - 1, 9, "l"))
 
@@ -3296,8 +3405,9 @@ def _merged_shapes(polys, by_age=True):
                     g = QgsGeometry.fromPolygonXY([[QgsPointXY(x, y) for x, y in pts]])
                     if not g.isGeosValid():
                         g = g.makeValid()
-                    geoms.append(g)
-                u = QgsGeometry.unaryUnion(geoms)
+                    if not g.isNull() and not g.isEmpty():          # a sliver that vanished is no member
+                        geoms.append(g)
+                u = QgsGeometry.unaryUnion(geoms) if geoms else QgsGeometry()
                 if not fast:
                     u = _close_hairlines(u)
                 parts = [] if u.isNull() else [p for p in u.asGeometryCollection()
@@ -3351,26 +3461,237 @@ def apply_edit_geometry(polys, meta, edits, X, Y, ky):
 POINT_BATCH = 1000
 
 
+BOREHOLES_LAYER = "Boreholes"            # the point layer
+LAYERS_TABLE = "Layers"                  # the table without geometry: one row per layer of a borehole
+ROLE_PROP = "borehole_sections/role"     # custom property of our layers: "points" / "table"
+RELATION_ID = "borehole_sections_layers"
+TABLE_FIELDS = ("borehole", "from_m", "to_m", "thickness", "lithology", "stratigraphy")
+GPKG_MIN_BOREHOLES = 2000                # automatic choice: from this size the layers go to a GeoPackage file
+GPKG_MIN_LAYERS = 40000                  # (a temporary layer lives in the memory of QGIS)
+
+
+def _add_batches(lyr, feats, total, label):
+    """Add features in batches (thousands of rows: can be cancelled by the progress callback)."""
+    ok, batch = True, []
+    for n, f in enumerate(feats):
+        batch.append(f)
+        if len(batch) >= POINT_BATCH:
+            progress(n, total, label)
+            ok = lyr.dataProvider().addFeatures(batch)[0] and ok
+            batch = []
+    if batch:
+        ok = lyr.dataProvider().addFeatures(batch)[0] and ok
+    if not ok:
+        log_warning(f"The layer '{lyr.name()}' could not be filled (the provider refused the features)")
+    lyr.updateExtents()
+    return ok
+
+
+def fill_borehole_points(lyr, boreholes):
+    def feats():
+        for b in boreholes:
+            f = QgsFeature(lyr.fields())
+            f.setGeometry(QgsGeometry(QgsPoint(b.x, b.y, b.z)))
+            f.setAttributes([b.name, b.z, b.depth, b.azimuth, b.dip])
+            yield f
+    return _add_batches(lyr, feats(), len(boreholes), "Boreholes layer")
+
+
 def make_borehole_point_layer(boreholes):
     lyr = QgsVectorLayer(
         "PointZ?field=name:string(256)&field=z:double&field=depth:double"
         "&field=azimuth:double&field=dip:double",
-        "Boreholes", "memory")
+        BOREHOLES_LAYER, "memory")
     lyr.setCrs(work_crs())              # the CRS object, not an authid text in the URI
-    ok = True
-    feats = []
-    for n_bh, b in enumerate(boreholes):
-        f = QgsFeature(lyr.fields())
-        f.setGeometry(QgsGeometry(QgsPoint(b.x, b.y, b.z)))
-        f.setAttributes([b.name, b.z, b.depth, b.azimuth, b.dip])
-        feats.append(f)
-        if len(feats) >= POINT_BATCH:            # thousands of boreholes: added in batches, can be cancelled
-            progress(n_bh, len(boreholes), "Boreholes layer")
-            ok = lyr.dataProvider().addFeatures(feats)[0] and ok
-            feats = []
-    if feats:
-        ok = lyr.dataProvider().addFeatures(feats)[0] and ok
-    if not ok:
-        log_warning("The layer of the boreholes could not be filled (the provider refused the features)")
-    lyr.updateExtents()
+    fill_borehole_points(lyr, boreholes)
+    lyr.setCustomProperty(ROLE_PROP, "points")
     return lyr
+
+
+def layer_rows(boreholes, strat_col=""):
+    """Rows (borehole, from, to, thickness, lithology, stratigraphy) of the table of the layers."""
+    rows = []
+    for b in boreholes:
+        for L in b.layers:
+            strat = L.strat_text or ((L.extra or {}).get(strat_col, "") if strat_col else "")
+            rows.append((b.name, float(L.top), float(L.bottom), float(L.bottom - L.top), L.litho, strat or ""))
+    return rows
+
+
+def fill_layers_table(lyr, boreholes, strat_col=""):
+    rows = layer_rows(boreholes, strat_col)
+
+    def feats():
+        for r in rows:
+            f = QgsFeature(lyr.fields())
+            f.setAttributes(list(r))
+            yield f
+    return _add_batches(lyr, feats(), len(rows), "Layers table")
+
+
+def make_layers_table(boreholes, strat_col=""):
+    lyr = QgsVectorLayer(
+        "None?field=borehole:string(256)&field=from_m:double&field=to_m:double&field=thickness:double"
+        "&field=lithology:string(256)&field=stratigraphy:string(256)", LAYERS_TABLE, "memory")
+    fill_layers_table(lyr, boreholes, strat_col)
+    lyr.setCustomProperty(ROLE_PROP, "table")
+    return lyr
+
+
+def clear_layer(lyr):
+    """Remove all rows of a layer (the layer, its styles and its relation stay)."""
+    prov = lyr.dataProvider()
+    try:
+        if prov.truncate():
+            return
+    except Exception as e:     # a provider without truncate: the rows are deleted one by one  # noqa: BLE001
+        log_warning(f"truncate failed ({type(e).__name__}: {e})")
+    prov.deleteFeatures([f.id() for f in lyr.getFeatures()])
+
+
+def want_gpkg(mode, n_boreholes, n_layers):
+    """mode: 'auto' (a file from a big data set), 'memory' (never), 'gpkg' (always)."""
+    if mode == "gpkg":
+        return True
+    if mode == "memory":
+        return False
+    return n_boreholes >= GPKG_MIN_BOREHOLES or n_layers >= GPKG_MIN_LAYERS
+
+
+def save_to_gpkg(lyr, path, name, first):
+    """Write a (memory) layer into a GeoPackage file and return the layer that reads the file."""
+    opt = QgsVectorFileWriter.SaveVectorOptions()
+    opt.driverName = "GPKG"
+    opt.layerName = name
+    act = QgsVectorFileWriter.ActionOnExistingFile
+    opt.actionOnExistingFile = act.CreateOrOverwriteFile if first else act.CreateOrOverwriteLayer
+    res = QgsVectorFileWriter.writeAsVectorFormatV3(lyr, path, QgsProject.instance().transformContext(), opt)
+    code = getattr(res[0], "value", res[0])
+    if code != 0:
+        raise ValueError(f"The GeoPackage file could not be written: {res[1]}")
+    out = QgsVectorLayer(f"{path}|layername={name}", name, "ogr")
+    if not out.isValid():
+        raise ValueError(f"The GeoPackage layer '{name}' could not be opened.")
+    out.setCustomProperty(ROLE_PROP, lyr.customProperty(ROLE_PROP))
+    if lyr.crs().isValid():
+        out.setCrs(lyr.crs())
+    return out
+
+
+def _has_fields(lyr, names):
+    try:
+        return lyr is not None and all(lyr.fields().indexFromName(n) >= 0 for n in names)
+    except Exception:          # a deleted layer object  # noqa: BLE001
+        return False
+
+
+def find_plugin_layers(project=None, marked_only=False):
+    """(points, table) of the QGIS project: the layers marked by the plugin, else the layers called
+    'Boreholes' / 'Layers' that have the needed fields (own data of the user; not with marked_only).  None
+    where there is none."""
+    project = project or QgsProject.instance()
+    pts = tbl = None
+    for lyr in project.mapLayers().values():
+        role = lyr.customProperty(ROLE_PROP)
+        if role == "points" and _has_fields(lyr, ("name",)):
+            pts = pts or lyr
+        elif role == "table" and _has_fields(lyr, TABLE_FIELDS[:3] + ("lithology",)):
+            tbl = tbl or lyr
+    if marked_only:
+        return pts, tbl
+    if pts is None:
+        pts = next((lyr for lyr in project.mapLayersByName(BOREHOLES_LAYER)
+                    if _has_fields(lyr, ("name", "z"))), None)
+    if tbl is None:
+        tbl = next((lyr for lyr in project.mapLayersByName(LAYERS_TABLE)
+                    if _has_fields(lyr, TABLE_FIELDS[:3] + ("lithology",))), None)
+    return pts, tbl
+
+
+def set_relation(pts, tbl, project=None):
+    """The relation Layers.borehole -> Boreholes.name (the attribute form of a borehole shows its layers)."""
+    project = project or QgsProject.instance()
+    mgr = project.relationManager()
+    if RELATION_ID in mgr.relations():
+        mgr.removeRelation(RELATION_ID)
+    rel = QgsRelation()
+    rel.setId(RELATION_ID)
+    rel.setName("Layers of the borehole")
+    rel.setReferencingLayer(tbl.id())
+    rel.setReferencedLayer(pts.id())
+    rel.addFieldPair("borehole", "name")
+    if rel.isValid():
+        mgr.addRelation(rel)
+        return True
+    log_warning("The relation Layers -> Boreholes is not valid and was not added")
+    return False
+
+
+def _num(v):
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    return x if math.isfinite(x) else None
+
+
+def boreholes_from_layers(pts, tbl):
+    """Rebuild the boreholes from the point layer and the table of the layers of the project.
+    Returns (boreholes, warnings); the working coordinate system is the one of the point layer."""
+    warnings = []
+    authid = pts.crs().authid()
+    if not pts.crs().isValid() or not authid or pts.crs().isGeographic():
+        raise ValueError("The layer of the boreholes needs a projected coordinate system (metres).")
+    bhs = {}
+    for f in pts.getFeatures():
+        name = f["name"]
+        if name is None or (hasattr(name, "isNull") and name.isNull()) or str(name).strip() == "":
+            continue
+        name = str(name).strip()
+        g = f.geometry()
+        if g is None or g.isNull() or g.isEmpty():
+            warnings.append(f"Borehole {name}: no geometry - skipped")
+            continue
+        p = g.asPoint()
+        z = _num(f["z"]) if pts.fields().indexFromName("z") >= 0 else None
+        if z is None:
+            z = _num(getattr(g.constGet(), "z", lambda: 0.0)()) or 0.0
+        depth = _num(f["depth"]) if pts.fields().indexFromName("depth") >= 0 else None
+        az = _num(f["azimuth"]) if pts.fields().indexFromName("azimuth") >= 0 else None
+        dip = _num(f["dip"]) if pts.fields().indexFromName("dip") >= 0 else None
+        if name in bhs:
+            warnings.append(f"Borehole {name} is in the layer more than once - the first one is used")
+            continue
+        bhs[name] = Borehole(name, p.x(), p.y(), z, depth or 0.0, [], az or 0.0, dip or 0.0)
+    has_strat = tbl.fields().indexFromName("stratigraphy") >= 0
+    n_bad = 0
+    for f in tbl.getFeatures():
+        name = f["borehole"]
+        name = None if name is None or (hasattr(name, "isNull") and name.isNull()) else str(name).strip()
+        t, b = _num(f["from_m"]), _num(f["to_m"])
+        lit = f["lithology"]
+        lit = "" if lit is None or (hasattr(lit, "isNull") and lit.isNull()) else str(lit).strip()
+        if name not in bhs:
+            continue                      # a row of a borehole that is not in the point layer
+        if t is None or b is None or b <= t or t < -1e-6 or b > MAX_DEPTH or not lit:
+            n_bad += 1
+            continue
+        raw = ""
+        if has_strat:
+            raw = f["stratigraphy"]
+            raw = "" if raw is None or (hasattr(raw, "isNull") and raw.isNull()) else str(raw).strip()
+        age = parse_strat(raw) if raw else None
+        bhs[name].layers.append(Layer(t, b, lit, age, {"lithology": lit, "stratigraphy": raw}, None, raw))
+    if n_bad:
+        warnings.append(f"Layers table: {n_bad} row(s) with an invalid interval or an empty lithology - skipped")
+    out = [b for b in bhs.values() if b.layers]
+    for b in out:
+        b.layers.sort(key=lambda lay: lay.top)
+        if b.depth <= 0:
+            b.depth = max(lay.bottom for lay in b.layers)
+    if len(out) < len(bhs):
+        warnings.append(f"{len(bhs) - len(out)} borehole(s) have no layers in the table - skipped")
+    if not out:
+        raise ValueError("No borehole of the layer 'Boreholes' has a row in the table 'Layers'.")
+    _DATA_CRS["source"] = _DATA_CRS["work"] = authid
+    return out, warnings

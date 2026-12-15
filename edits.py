@@ -80,6 +80,9 @@ def _check_private_folder(folder):
     if not hasattr(os, "getuid"):
         return
     st = os.lstat(folder)
+    if stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and st.st_mode & 0o077:
+        os.chmod(folder, 0o700)  # nosec B103 - our own folder made private (the umask may have left it open)
+        st = os.lstat(folder)
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
         raise OSError(f"{folder} is not a private folder of this user")
 
@@ -170,6 +173,8 @@ class EditHistory:
             ok = rebuild(False)
         except BaseException:
             self.state, self.pos = old, old_pos
+            with contextlib.suppress(Exception):            # the half-built scene is drawn again from the old state
+                rebuild(True)
             raise
         finally:
             self.busy = False
@@ -182,8 +187,11 @@ class EditHistory:
 def read_edit_file(path):
     """Text of an edit file: a regular file of at most MAX_FILE_BYTES (a device, a FIFO or a huge
     file is refused; the descriptor is checked after opening, so there is no race)."""
-    import stat
-    with open(path, "rb") as fh:
+    try:                                   # O_NONBLOCK: a FIFO without a writer must not block the open
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except OSError as e:
+        raise ValueError(f"cannot read the edit file ({e.strerror or e})") from e
+    with os.fdopen(fd, "rb") as fh:
         st = os.fstat(fh.fileno())
         if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE_BYTES:
             raise ValueError("not an edit file (not a regular file, or larger than 5 MB)")

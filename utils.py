@@ -44,7 +44,7 @@ def atomic_open(path, encoding="utf-8"):
 def csv_cell(value):
     """A table cell as text; a text that a spreadsheet would take for a formula gets a leading apostrophe."""
     text = "" if value is None else str(value)
-    if text[:1] in ("\t", "\r") or text.lstrip()[:1] in ("=", "+", "-", "@"):       # also " =cmd" and a tab first
+    if text[:1] in ("\t", "\r", "\n") or text.lstrip()[:1] in ("=", "+", "-", "@"):       # also " =cmd" and a tab first
         return "'" + text
     return text
 

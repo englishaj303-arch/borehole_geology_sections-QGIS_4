@@ -632,6 +632,23 @@ def clean_i18n(bundle):
     return out
 
 
+def clean_strat(info):
+    """The stratigraphic units of the viewer ({"order", "unit_of", "cover"}); {} when it is not usable."""
+    if not isinstance(info, dict) or not isinstance(info.get("order"), list):
+        return {}
+    order = [u for u in info["order"] if isinstance(u, str) and 0 < len(u) <= 200][:500]
+    unit_of = {str(k): v for k, v in (info.get("unit_of") or {}).items() if v in order}
+    cover = [u for u in info.get("cover") or [] if u in order]
+    units_of = {}
+    for k, us in (info.get("units_of") or {}).items():
+        if isinstance(us, list):
+            ok = [u for u in us if u in order][:500]
+            if ok:
+                units_of[str(k)] = ok
+    return ({"order": order, "unit_of": unit_of, "units_of": units_of, "cover": cover}
+            if order and unit_of else {})
+
+
 def _edges_note(edge_mode, edges, nfaces, bundle):
     """The note under the viewer when the wireframe was left out (translated with the viewer's bundle)."""
     if edge_mode is True or not edges:
@@ -648,7 +665,7 @@ def _edges_note(edge_mode, edges, nfaces, bundle):
 
 def build_scene(models, colors, boreholes=None, title="3D model", edges=True,
                 progress=None, textures=None, defaults=None, smooth=True, i18n=None, hidden=None,
-                i18n_cs=None, lang="en"):
+                i18n_cs=None, lang="en", strat=None):
     """models: [(group name, [(faces, litho)])] with faces = rings of (x, y, z) map coordinates.
     colors: litho -> QColor / '#rrggbb'.  boreholes: core.Borehole objects (traces + labels).
     textures: {litho: (pattern code, PNG bytes of a square tile - black pattern on a transparent
@@ -758,6 +775,7 @@ def build_scene(models, colors, boreholes=None, title="3D model", edges=True,
         "i18n": clean_i18n(i18n),
         "i18n_cs": clean_i18n(i18n_cs),       # always there: the language can be switched in the viewer (0.30.3)
         "lang": lang if lang in ("en", "cs") else "en",
+        "strat": clean_strat(strat),
         "hidden": [str(h) for h in (hidden or [])][:5000],
         "zmin": zmin, "zmax": zmax,
     }

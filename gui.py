@@ -5,12 +5,12 @@ from qgis.PyQt.QtGui import (QBrush, QColor, QGuiApplication, QIcon, QImage, QPa
                              QPageSize, QPageLayout, QPen, QPixmap, QPolygonF)
 from qgis.PyQt.QtSvg import QSvgGenerator
 from qgis.PyQt.QtWidgets import (
-    QDialog, QDialogButtonBox, QVBoxLayout, QHBoxLayout, QTabWidget, QWidget, QGroupBox, QFormLayout,
+    QDialog, QDialogButtonBox, QVBoxLayout, QHBoxLayout, QGridLayout, QTabWidget, QWidget, QGroupBox, QFormLayout,
     QComboBox, QCheckBox, QPushButton, QLabel, QPlainTextEdit, QTableWidget,
     QTableWidgetItem, QHeaderView, QDoubleSpinBox, QGraphicsView, QFileDialog,
-    QSplitter, QSpinBox, QScrollArea, QFrame, QListWidget, QListWidgetItem,
+    QSplitter, QSpinBox, QScrollArea, QFrame, QAbstractItemView, QListWidget, QListWidgetItem,
     QApplication, QInputDialog, QLineEdit, QListView, QProgressDialog,
-    QGraphicsRectItem, QGraphicsSimpleTextItem,
+    QGraphicsRectItem, QGraphicsSimpleTextItem, QColorDialog,
 )
 from qgis.core import (
     Qgis, QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsCsException, QgsGeometry,
@@ -33,7 +33,7 @@ import time
 from dataclasses import replace
 
 from . import (accel, config, core, deps, export3d, i18n, logs, meshcheck, model3d, patterns, quality, section_labels,
-               settings, utils, viewer3d, viewer3d_window)
+               settings, strat_sequence, utils, xlsx, viewer3d, viewer3d_window)
 from .i18n import tr
 from .qt_i18n import MessageBox as QMessageBox, english_text, find_english, retranslate
 from . import edits as _edits
@@ -64,6 +64,18 @@ def _fmt_time(seconds):
     return f"{s} s" if s < 60 else f"{s // 60} min {s % 60:02d} s"
 
 
+def _replace_ok(parent, path):
+    """True when the file does not exist or the user agrees to replace it.  Asked only after the program added the
+    extension: the dialog of the system checked the name WITHOUT it and so did not ask (0.31.18)."""
+    if not os.path.exists(path):
+        return True
+    ans = QMessageBox.question(parent, tr("Export"),
+                               tr("The file already exists. Replace it?") + "\n" + os.path.basename(path),
+                               QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                               QMessageBox.StandardButton.No)
+    return ans == QMessageBox.StandardButton.Yes
+
+
 class _LongTask:
     """Window with the progress of a long operation and a Cancel button (a wait cursor until it shows).
 
@@ -72,6 +84,7 @@ class _LongTask:
     appears only when the operation lasts more than a moment."""
 
     SHOW_AFTER = 0.8                  # seconds
+    active = 0                        # the number of long tasks running (a request of the bridge waits for them)
 
     def __init__(self, parent, title, first_step):
         self.dlg = QProgressDialog(tr(first_step), tr("Cancel"), 0, 0, parent)
@@ -88,12 +101,14 @@ class _LongTask:
         self.cursor = False
 
     def __enter__(self):
+        _LongTask.active += 1
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         self.cursor = True
         core.set_progress_hook(self._hook)
         return self
 
     def __exit__(self, *_exc):
+        _LongTask.active = max(0, _LongTask.active - 1)
         core.set_progress_hook(None)
         if self.cursor:
             QApplication.restoreOverrideCursor()
@@ -950,6 +965,8 @@ class SectionViewer(QDialog):
         path, _ = QFileDialog.getSaveFileName(self, "Export", "", filt)
         if path and not path.lower().endswith(ext):
             path += ext
+            if not _replace_ok(self, path):
+                return ""
         return path
 
     # --- sheet preview (0.30.3): a frame of the paper over the section, never part of an export
@@ -1111,6 +1128,12 @@ class SectionViewer(QDialog):
             p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
             p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
             self.scene.render(p, QRectF(0, 0, r.width(), r.height()), r)
+        except BaseException:
+            p.end()
+            if not existed:                          # no empty file of the probe stays behind after an error
+                with contextlib.suppress(OSError):
+                    os.remove(path)
+            raise
         finally:
             p.end()                                  # also when the rendering fails
 
@@ -1469,9 +1492,9 @@ class FaultPanel(QGroupBox):
             f = faults.get(str(k)) or faults.get(k)
             chk.setChecked(f is not None)
             if f is not None:
-                pos.setValue(f["pos"] * 100.0)
-                dip.setValue(f["dip"])
-                dirc.setCurrentIndex(0 if f["dir"] == 1 else 1)
+                pos.setValue(float(f.get("pos", 0.5)) * 100.0)
+                dip.setValue(float(f.get("dip", 80.0)))
+                dirc.setCurrentIndex(0 if f.get("dir", 1) == 1 else 1)
 
     def faults(self):
         out = {}
@@ -1634,7 +1657,6 @@ class BoreholeDialog(QDialog):
         QgsProject.instance().cleared.connect(self._project_cleared)
         QgsProject.instance().layerWillBeRemoved.connect(self._layer_will_be_removed)
         self.viewers = []
-        self.forms = {}
         self.scene3d, self.scene3d_colors, self.scene3d_bhs = {}, {}, {}   # models of the own 3D viewer
         self.export_models, self.export_colors = {}, {}      # the models for the export (either viewer)
         self._geom_reports = {}                              # the geometry reports of the models (meshcheck)
@@ -1645,7 +1667,7 @@ class BoreholeDialog(QDialog):
         self.tabs = tabs
         lay = QVBoxLayout(self)
         lay.addWidget(tabs)
-        tabs.addTab(self._pinned(self._tab_data(), self._data_bottom, 2), "Data")
+        tabs.addTab(self._pinned(self._tab_data(), self._data_bottom), "Data")
         tabs.addTab(_scrolled(self._tab_colors()), "Lithology")
         tabs.addTab(self._pinned(self._tab_logs(), self._logs_bottom), "Borehole logs")
         tabs.addTab(self._pinned(self._tab_2d(), self._create_btn_2d), "2D section")
@@ -1653,6 +1675,8 @@ class BoreholeDialog(QDialog):
         tabs.addTab(_scrolled(self._tab_settings()), "Settings")
         self._set_tab_icons()
         self._apply_language()
+        # the roll boxes of the Data tab are opened / folded while the window is built: no hint then (0.31.22)
+        QTimer.singleShot(0, lambda: setattr(self, "_ui_ready", True))
 
     # ---- language and the remembered settings (the Settings tab)
     def _translatable_combos(self):
@@ -1665,6 +1689,8 @@ class BoreholeDialog(QDialog):
 
     def _apply_language(self):
         retranslate(self, self._translatable_combos())
+        if hasattr(self, "_number_tabs"):
+            self._number_tabs()
         if hasattr(self, "_crs_changed"):
             with contextlib.suppress(KeyError, ValueError, AttributeError, TypeError, IndexError):
                 self._crs_changed()
@@ -1861,6 +1887,24 @@ class BoreholeDialog(QDialog):
         self.set_icons.setChecked(settings.get("icons_in_tabs"))
         self.set_icons.toggled.connect(self._icons_toggled)
         gf.addRow(self.set_icons)
+        self.set_numbers = QCheckBox("Numbers before the names of the tabs (1. Data ... 6. Settings)")
+        self.set_numbers.setChecked(settings.get("numbers_in_tabs"))
+        self.set_numbers.toggled.connect(self._numbers_toggled)
+        gf.addRow(self.set_numbers)
+        self.set_storage = QComboBox()
+        for label, key in (("Automatic (a GeoPackage file for a big data set)", "auto"),
+                           ("Temporary layers (memory of QGIS)", "memory"),
+                           ("Always a GeoPackage file", "gpkg")):
+            self.set_storage.addItem(label, key)
+        self.set_storage.setCurrentIndex(max(0, self.set_storage.findData(settings.get("layer_storage"))))
+        self.set_storage.currentIndexChanged.connect(
+            lambda *_: settings.set("layer_storage", self.set_storage.currentData() or "auto"))
+        self.set_storage.setToolTip(f"Layers 'Boreholes' and 'Layers' of the project.  Automatic: from "
+                                    f"{core.GPKG_MIN_BOREHOLES} boreholes or {core.GPKG_MIN_LAYERS} layers "
+                                    "the plugin asks "
+                                    "for a GeoPackage file (temporary layers use the memory and are lost when the "
+                                    "project is closed).")
+        gf.addRow("Layers of the boreholes in the project", self.set_storage)
         lay.addWidget(gb)
         info = QLabel(f"Borehole Geology Sections {_plugin_version()}\nThe settings above are stored in the QGIS "
                       f"profile; the settings of the tabs are saved with 'Save settings...'.")
@@ -1873,6 +1917,18 @@ class BoreholeDialog(QDialog):
         settings.set("icons_in_tabs", bool(on))
         self._set_tab_icons()
 
+    def _numbers_toggled(self, on):
+        settings.set("numbers_in_tabs", bool(on))
+        self._number_tabs()
+
+    def _number_tabs(self):
+        """'1. Data' ... '6. Settings' when the option is on (the names come from the English titles, so a change
+        of the language never doubles the numbers)."""
+        en = getattr(self.tabs, "_en_tabs", None) or [self.tabs.tabText(i) for i in range(self.tabs.count())]
+        on = settings.get("numbers_in_tabs")
+        for i, title in enumerate(en[:self.tabs.count()]):
+            self.tabs.setTabText(i, f"{i + 1}. {tr(title)}" if on else tr(title))
+
     def _set_tab_icons(self):
         """Small icons on the tabs (drawn here, so they follow the light / dark theme of QGIS)."""
         on = settings.get("icons_in_tabs")
@@ -1881,41 +1937,112 @@ class BoreholeDialog(QDialog):
             self.tabs.setTabIcon(i, _tab_icon(i, fg) if on else QIcon())
 
     # ---- tabs
-    def _file_group(self, title, fields, key):
-        box = QGroupBox(title)
-        form = QFormLayout(box)
-        fw = QgsFileWidget()
-        fw.setFilter("CSV files (*.csv *.tsv *.txt);;All files (*)")
-        form.addRow("File", fw)
-        dl = QComboBox()
-        for label, val in core.DELIMITERS:
-            dl.addItem(label, val)
-        form.addRow("CSV Delimiter", dl)
-        combos = {}
-        for k, label, _ in fields:
-            cb = QComboBox()
-            combos[k] = cb
-            form.addRow(label, cb)
-        fw.fileChanged.connect(lambda path, k=key: self._file_changed(k, path))
-        dl.currentIndexChanged.connect(lambda _i, k=key, f=fw: self._file_changed(k, f.filePath()))
-        self.delims[key] = dl
-        self.fields[key] = fields
-        self.forms[key] = (form, combos)
-        return box, fw, combos
+    # the widgets of the active source (the CSV roll box or the Excel roll box), each box has a full set
+    def _active(self):
+        return self._bundles[self._src]
 
-    def _tab_data(self):
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        self.delims, self.fields, self.forms = {}, {}, {}
-        b1, self.fw_bh, self.cb_bh = self._file_group("Boreholes CSV", BH_FIELDS, "bh")
-        b2, self.fw_ly, self.cb_ly = self._file_group("Layers CSV", LY_FIELDS, "ly")
-        # coordinate system selector (inside boreholes group, after delimiter)
+    cb_bh = property(lambda self: self._active()["cb"]["bh"])
+    cb_ly = property(lambda self: self._active()["cb"]["ly"])
+
+    def _combos(self, key):
+        return self._active()["cb"][key]
+
+    @property
+    def _src(self):
+        return self._src_value
+
+    @_src.setter
+    def _src(self, value):
+        """The source in use ("csv" / "xlsx"): the roll box that was opened last."""
+        self._src_value = value
+
+    def _file_group(self, src, bundle, title, fields, key):
+        """One table of one source: the file (CSV) or the sheet (Excel) with the delimiter, then the column
+        drop-downs in two columns (0.31.13)."""
+        box = QGroupBox(title)
+        vb = QVBoxLayout(box)
+        form = QFormLayout()
+        vb.addLayout(form)
+        if src == "csv":
+            fw = QgsFileWidget()
+            fw.setFilter("CSV files (*.csv *.tsv *.txt);;All files (*)")
+            form.addRow("File", fw)
+            dl = QComboBox()
+            for text, val in core.DELIMITERS:
+                dl.addItem(text, val)
+            form.addRow("CSV Delimiter", dl)
+            setattr(self, "fw_" + key, fw)
+            self.delims[key] = dl
+            fw.fileChanged.connect(lambda _p, k=key: self._csv_edited(k))
+            dl.currentIndexChanged.connect(lambda _i, k=key: self._csv_delim_edited(k))
+        else:
+            sh = QComboBox()
+            sh.setToolTip("The sheet of the workbook that holds this table.")
+            form.addRow("Sheet", sh)
+            self.sheets[key] = sh
+            sh.currentIndexChanged.connect(lambda _i, k=key: self._xlsx_sheet_edited(k))
+        grid = QGridLayout()
+        vb.addLayout(grid)
+        combos, labels = {}, {}
+        for i, (k, label, _) in enumerate(fields):
+            cb = QComboBox()
+            lab = QLabel(label)
+            combos[k], labels[k] = cb, lab
+            grid.addWidget(lab, i // 2, (i % 2) * 2)
+            grid.addWidget(cb, i // 2, (i % 2) * 2 + 1)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
+        self.fields[key] = fields
+        bundle["cb"][key] = combos
+        bundle["lab"][key] = labels
+        if key == "ly":
+            combos["strat"].setToolTip(STRAT_HELP)
+        return box
+
+    def _source_boxes(self):
+        """The roll box 'Import from CSV files' (open) and the roll box 'Import from Excel workbook', each with
+        the complete import: the two tables, their parameters and their columns."""
+        self._bundles = {}
+        boxes = {}
+        for src, title in (("csv", "Import from CSV files"), ("xlsx", "Import from Excel workbook (.xlsx)")):
+            bundle = {"cb": {}, "lab": {}}
+            self._bundles[src] = bundle
+            box = _collapsible(title)
+            vl = QVBoxLayout(box)
+            if src == "xlsx":
+                top = QFormLayout()
+                self.fw_xl = QgsFileWidget()
+                self.fw_xl.setFilter("Excel workbooks (*.xlsx *.xlsm);;All files (*)")
+                top.addRow("Workbook", self.fw_xl)
+                vl.addLayout(top)
+                self.fw_xl.fileChanged.connect(self._workbook_changed)
+                self.lbl_sheets = QLabel("")           # a warning under the workbook (one sheet only ...)
+                self.lbl_sheets.setWordWrap(True)
+                self.lbl_sheets.setStyleSheet("color: #c0392b; font-weight: bold;")
+                self.lbl_sheets.setVisible(False)
+                vl.addWidget(self.lbl_sheets)
+            names = (("Boreholes CSV", "Layers CSV") if src == "csv"
+                     else ("Boreholes sheet", "Layers sheet"))
+            vl.addWidget(self._file_group(src, bundle, names[0], BH_FIELDS, "bh"))
+            vl.addWidget(self._file_group(src, bundle, names[1], LY_FIELDS, "ly"))
+            boxes[src] = box
+        self.csv_box, self.xl_box = boxes["csv"], boxes["xlsx"]
+        _accordion(self.csv_box, self.xl_box)
+        for src, box in boxes.items():
+            if hasattr(box, "collapsedStateChanged"):
+                box.collapsedStateChanged.connect(lambda c, s_=src: self._source_toggled(s_, c))
+        _fold(self.xl_box)                     # the CSV box is open by default
+        return self.csv_box, self.xl_box
+
+    def _crs_group(self):
+        """One coordinate system for both sources (above the roll boxes)."""
+        box = QGroupBox("Coordinate system of the input")
+        form = QFormLayout(box)
         self.cb_crs = QComboBox()
         for k, v in core.INPUT_CRS.items():
             self.cb_crs.addItem(v[1], k)
-        self.forms["bh"][0].insertRow(2, "Input coordinate system", self.cb_crs)
-        # UTM zone (shown only for the UTM entries)
-        self.cb_utm_zone = QComboBox()      # only the zones that exist for the datum (HARN has gaps)
+        form.addRow("Input coordinate system", self.cb_crs)
+        self.cb_utm_zone = QComboBox()         # only the zones that exist for the datum (HARN has gaps)
         self.cb_utm_hemi = QComboBox()
         self.cb_utm_hemi.addItem("N (northern hemisphere)", False)
         self.cb_utm_hemi.addItem("S (southern hemisphere)", True)
@@ -1925,12 +2052,24 @@ class BoreholeDialog(QDialog):
         ul.addWidget(self.cb_utm_zone)
         ul.addWidget(self.cb_utm_hemi)
         ul.addStretch()
-        self.forms["bh"][0].insertRow(3, "UTM zone", self.utm_row)
-        lay.addWidget(b1)
-        lay.addWidget(b2)
-        strat_help = STRAT_HELP
-        self.cb_ly["strat"].setToolTip(strat_help)
-        self.chk_proj = QCheckBox("Set the QGIS project coordinate system to that of the CSV file "
+        form.addRow("UTM zone", self.utm_row)
+        self._crs_form = form
+        return box
+
+    def _tab_data(self):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        self.delims, self.fields, self.sheets = {}, {}, {}
+        self._src_value = "csv"            # which roll box feeds the tables: "csv" or "xlsx"
+        crs_box = self._crs_group()
+        src_csv, src_xlsx = self._source_boxes()
+        self.lbl_src = QLabel("Source in use:")        # only a heading of the roll boxes (0.31.14)
+        self.lbl_src.setStyleSheet("font-weight: bold;")
+        lay.addWidget(crs_box)
+        lay.addWidget(self.lbl_src)
+        lay.addWidget(src_csv)
+        lay.addWidget(src_xlsx)
+        self.chk_proj = QCheckBox("Set the QGIS project coordinate system to that of the input file "
                                   "(when the boreholes are added to the map)")
         self.chk_proj.setChecked(True)
         lay.addWidget(self.chk_proj)
@@ -1946,11 +2085,17 @@ class BoreholeDialog(QDialog):
         b.clicked.connect(self.load_data)
         b3 = QPushButton("Add boreholes to map")
         b3.clicked.connect(self.add_points)
+        b4 = QPushButton("Use layers of the project")
+        b4.setToolTip("Takes the boreholes from the point layer 'Boreholes' and the table 'Layers' of the QGIS "
+                      "project (made earlier by 'Add boreholes to map', or your own with the same fields).")
+        b4.clicked.connect(self.use_project_layers)
         row.addWidget(b)
         row.addWidget(b3)
+        row.addWidget(b4)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
-        self.log.setMinimumHeight(110)
+        self.log.setMinimumHeight(40)
+        self.log.setMaximumHeight(80)              # 0.31.10: a small box for the messages
         bottom = QWidget()                       # pinned to the bottom edge of the tab by _pinned()
         bl = QVBoxLayout(bottom)
         bl.setContentsMargins(0, 0, 0, 0)
@@ -1975,7 +2120,7 @@ class BoreholeDialog(QDialog):
                 and self._crs_signature() != self._loaded_sig and not self._stale_warned:
             self._stale_warned = True
             self._msg("WARNING: the coordinate system settings were changed after the data were "
-                      "loaded - press Load data again, otherwise the old coordinates are used.")
+                      "loaded - press Load data again, otherwise the old coordinates are used.", True)
 
     def _source_crs_text(self):
         """Name of the coordinate system chosen for the CSV file (with the UTM zone)."""
@@ -1988,27 +2133,30 @@ class BoreholeDialog(QDialog):
             return self.cb_crs.currentText()
 
     def _crs_changed(self, *_):
+        """Labels of the X / Y columns (in both roll boxes), the UTM zones and the guessed X / Y columns."""
         key = self.cb_crs.currentData()
         _, _, lx, ly, kx, ky = core.INPUT_CRS[key]
-        form, combos = self.forms["bh"]
-        form.labelForField(combos["x"]).setText(lx)
-        form.labelForField(combos["y"]).setText(ly)
+        for b in self._bundles.values():
+            b["lab"]["bh"]["x"].setText(lx)
+            b["lab"]["bh"]["y"].setText(ly)
         utm = core.is_utm(key)
-        form.labelForField(self.utm_row).setVisible(utm)
         self.utm_row.setVisible(utm)
+        self._crs_form.labelForField(self.utm_row).setVisible(utm)
         if utm:
             z0, z1, default, south_ok = core.utm_zone_info(key)
-            self.cb_utm_zone.blockSignals(True)
-            self.cb_utm_zone.clear()
+            zone = self.cb_utm_zone
+            zone.blockSignals(True)
+            zone.clear()
             for z in core.utm_valid_zones(key):
-                self.cb_utm_zone.addItem(f"{z}", z)
-            self.cb_utm_zone.setCurrentIndex(max(self.cb_utm_zone.findData(default), 0))
-            self.cb_utm_zone.blockSignals(False)
+                zone.addItem(f"{z}", z)
+            zone.setCurrentIndex(max(zone.findData(default), 0))
+            zone.blockSignals(False)
             if not south_ok:
                 self.cb_utm_hemi.setCurrentIndex(0)
             self.cb_utm_hemi.setEnabled(south_ok)
         hdr = self.hdr.get("bh")
         if hdr:
+            combos = self.cb_bh
             combos["x"].setCurrentIndex(core.guess_column(hdr, kx))
             combos["y"].setCurrentIndex(core.guess_column(hdr, ky))
 
@@ -2019,7 +2167,109 @@ class BoreholeDialog(QDialog):
         self.tbl.verticalHeader().setDefaultSectionSize(30)     # compact rows (32x24 pattern icons)
         self.tbl.setHorizontalHeaderLabels(["Lithology", "Colour", "Grain size", "Pattern"])
         self.tbl.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        lay.addWidget(self.tbl)
+        self.tbl.setMinimumHeight(300)                  # the colours and patterns need room (0.31.14)
+        box_tbl = _collapsible("Lithologies, colours and patterns")      # open; the other boxes are folded
+        QVBoxLayout(box_tbl).addWidget(self.tbl)
+        lay.addWidget(box_tbl)
+        box_seq = _collapsible("Stratigraphic sequence (youngest first)")
+        vseq = QVBoxLayout(box_seq)
+        box_disp = _collapsible("Stratigraphy in sections, models and legends")
+        vdisp = QVBoxLayout(box_disp)
+        self.strat_order = []
+        self.lst_strat = QListWidget()
+        self.lst_strat.setMaximumHeight(130)
+        self.lst_strat.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.lst_strat.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.lst_strat.setToolTip("The stratigraphic units from the layers file, youngest at the top. Drag them, "
+                                  "or use the buttons. The order is used in the legend of the sections and "
+                                  "records, and the data are checked against it.")
+        self.lst_strat.model().rowsMoved.connect(lambda *_: self._strat_list_changed())
+        vseq.addWidget(self.lst_strat)
+        self.strat_info = {}                       # {unit: {"code", "color", "cover"}} (0.31.5)
+        rdet = QHBoxLayout()
+        self.ed_ucode = QLineEdit()
+        self.ed_ucode.setMaxLength(strat_sequence.MAX_CODE)
+        self.ed_ucode.setPlaceholderText("Code")
+        self.ed_ucode.setToolTip("An optional code of the selected unit (e.g. Q, N1).")
+        self.btn_ucolor = QPushButton("Colour...")
+        self.btn_ucolor.setToolTip("The colour of the selected unit (used when the model is divided by "
+                                   "stratigraphy only). Right-click: back to the colour of the period.")
+        self.chk_ucover = QCheckBox("Cover")
+        self.chk_ucover.setToolTip("The unit belongs to the cover above the bedrock (the Quaternary is detected "
+                                   "by its age when no unit is flagged). Used by Uncover Quaternary and by the "
+                                   "bedrock surface line of the 2D section.")
+        for w_ in (self.ed_ucode, self.btn_ucolor, self.chk_ucover):
+            rdet.addWidget(w_)
+        vseq.addLayout(rdet)
+        rseq = QHBoxLayout()
+        for text, fn in (("Move up", lambda: self._strat_move(-1)), ("Move down", lambda: self._strat_move(1)),
+                         ("Sort automatically", self._strat_auto)):
+            b_seq = QPushButton(text)
+            b_seq.clicked.connect(fn)
+            rseq.addWidget(b_seq)
+        rseq.addStretch()
+        vseq.addLayout(rseq)
+        self.lst_strat.currentItemChanged.connect(lambda *_: self._strat_show_info())
+        self.ed_ucode.editingFinished.connect(self._strat_store_info)
+        self.chk_ucover.toggled.connect(lambda *_: self._strat_store_info())
+        self.btn_ucolor.clicked.connect(self._strat_pick_color)
+        self.btn_ucolor.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.btn_ucolor.customContextMenuRequested.connect(lambda *_: self._strat_pick_color(reset=True))
+        self.chk_legendgroup = QCheckBox("Legend: group the lithologies under their stratigraphic unit")
+        self.chk_legendgroup.setChecked(True)
+        self.chk_legendgroup.toggled.connect(lambda *_: self._strat_sync())
+        vdisp.addWidget(self.chk_legendgroup)
+        self.cb_legcols = QComboBox()
+        self.cb_legpos = QComboBox()
+        self.cb_legcols.addItem("1 column", 1)
+        self.cb_legcols.addItem("2 columns", 2)
+        self.cb_legcols.addItem("3 columns", 3)
+        self.cb_legpos.addItem("Legend right of the section", "right")
+        self.cb_legpos.addItem("Legend below the section", "below")
+        self.chk_dimstrat = QCheckBox("Dim the units not selected in the list (new 2D sections)")
+        self.chk_stratnames = QCheckBox("Name the units at the stratigraphic boundaries")
+        self.chk_seqcorr = QCheckBox("Use the sequence as the age of the units in the 2D correlation "
+                                     "(when the ages are not known)")
+        self.chk_seqcorr.setChecked(True)
+        self.chk_seqcorr.setToolTip("When the stratigraphy column holds names the plugin does not know as a period, "
+                                    "the order of the list is used: a younger unit is laid over an older one and "
+                                    "does not cross it, the older ones end under it (see also the bedrock slope).")
+        self.sp_stratw = QDoubleSpinBox()
+        self.sp_stratw.setRange(0.5, 8.0)
+        self.sp_stratw.setSingleStep(0.5)
+        self.sp_stratw.setValue(2.6)
+        self.chk_dimstrat.toggled.connect(lambda *_: self._strat_sync())
+        self.lst_strat.itemSelectionChanged.connect(lambda: self._strat_sync())
+        for c_ in (self.cb_legcols, self.cb_legpos):
+            c_.currentIndexChanged.connect(lambda *_: self._strat_sync())
+        self.chk_stratnames.toggled.connect(lambda *_: self._strat_sync())
+        self.sp_stratw.valueChanged.connect(lambda *_: self._strat_sync())
+        fgr = QFormLayout()
+        fgr.addRow("Legend columns", self.cb_legcols)
+        fgr.addRow("Legend position", self.cb_legpos)
+        fgr.addRow("Stratigraphic boundary width", self.sp_stratw)
+        vdisp.addWidget(self.chk_dimstrat)
+        vdisp.addWidget(self.chk_stratnames)
+        vdisp.addWidget(self.chk_seqcorr)
+        self.cb_group = QComboBox()
+        self.cb_group.addItem("Lithology only", "litho")
+        self.cb_group.addItem("Stratigraphy only", "strat")
+        self.cb_group.addItem("Stratigraphy + lithology", "both")
+        self.cb_group.setToolTip("How the bodies of the 2D section from boreholes and of the 3D full model are "
+                                 "divided: by lithology (as before), by stratigraphic unit (all lithologies of a "
+                                 "unit form one body) or by unit and lithology (e.g. Quaternary - loess and "
+                                 "Neogene - clay are separate units that share a pattern).")
+        fgr.addRow("Divide the model and the section by", self.cb_group)
+        vdisp.addLayout(fgr)
+        b_rel = QPushButton("Apply the division to the open 3D model")
+        b_rel.setToolTip("Switches a model that was built as 'Stratigraphy + lithology' to the division chosen "
+                         "above without calculating its geometry again.")
+        b_rel.clicked.connect(self.relabel_model)
+        vdisp.addWidget(b_rel)
+        lay.addWidget(box_seq)
+        lay.addWidget(box_disp)
+        _fold(box_seq)
+        _fold(box_disp)
         row = QHBoxLayout()
         b_ssave = QPushButton("Save style template...")
         b_ssave.setToolTip("Saves only the colours, grain sizes and patterns of the lithologies (not the paths of "
@@ -2038,6 +2288,144 @@ class BoreholeDialog(QDialog):
         row.addStretch()
         lay.addLayout(row)
         return w
+
+    def _strat_fill(self, order):
+        self.strat_order = list(order)
+        self.lst_strat.clear()
+        stats = strat_sequence.unit_stats(self.boreholes)
+        for u in self.strat_order:
+            n, m = stats.get(u, (0, 0))
+            code = self.strat_info.get(u, {}).get("code")
+            text = f"{u}   ({n} {tr('layers')}, {m} {tr('boreholes')})" if n else u
+            it = QListWidgetItem((f"[{code}] " if code else "") + text)
+            it.setData(Qt.ItemDataRole.UserRole, u)
+            self.lst_strat.addItem(it)
+        self._strat_paint()
+        self._strat_sync()
+
+    def _strat_unit(self):
+        it = self.lst_strat.currentItem()
+        return it.data(Qt.ItemDataRole.UserRole) if it is not None else None
+
+    def _strat_show_info(self):
+        u = self._strat_unit()
+        d = self.strat_info.get(u, {}) if u else {}
+        for w_ in (self.ed_ucode, self.chk_ucover):
+            w_.blockSignals(True)
+        self.ed_ucode.setText(d.get("code", ""))
+        self.chk_ucover.setChecked(bool(d.get("cover")))
+        for w_ in (self.ed_ucode, self.chk_ucover):
+            w_.blockSignals(False)
+        c = d.get("color", "")
+        self.btn_ucolor.setStyleSheet(f"background-color: {c};" if c else "")
+
+    def _strat_store_info(self, color=None):
+        u = self._strat_unit()
+        if not u:
+            return
+        d = dict(self.strat_info.get(u, {"code": "", "color": "", "cover": False}))
+        d["code"] = self.ed_ucode.text().strip()
+        d["cover"] = self.chk_ucover.isChecked()
+        if color is not None:
+            d["color"] = color
+        self.strat_info[u] = d
+        self._strat_paint()
+        self._strat_show_info()
+        self._strat_sync()
+
+    def _strat_pick_color(self, *_a, reset=False):
+        if self._strat_unit() is None:
+            return
+        if reset:
+            self._strat_store_info("")
+            return
+        c = QColorDialog.getColor(QColor(self.strat_info.get(self._strat_unit(), {}).get("color") or "#cccccc"),
+                                  self, "Colour of the unit")
+        if c.isValid():
+            self._strat_store_info(c.name())
+
+    def _strat_paint(self):
+        for i in range(self.lst_strat.count()):
+            it = self.lst_strat.item(i)
+            c = self.strat_info.get(it.data(Qt.ItemDataRole.UserRole), {}).get("color")
+            it.setBackground(QColor(c) if c else QBrush())
+
+    def _strat_list_changed(self):
+        self.strat_order = [self.lst_strat.item(i).data(Qt.ItemDataRole.UserRole)
+                            for i in range(self.lst_strat.count())]
+        self._strat_sync()
+
+    def _strat_sync(self):
+        core.SECTION_STYLE["strat_order"] = list(self.strat_order)
+        core.SECTION_STYLE["legend_group"] = self.chk_legendgroup.isChecked()
+        core.SECTION_STYLE["legend_cols"] = self.cb_legcols.currentData() or 1
+        core.SECTION_STYLE["legend_pos"] = self.cb_legpos.currentData() or "right"
+        core.SECTION_STYLE["strat_width"] = self.sp_stratw.value()
+        core.SECTION_STYLE["strat_names"] = self.chk_stratnames.isChecked()
+        picked = {it.data(Qt.ItemDataRole.UserRole) for it in self.lst_strat.selectedItems()}
+        core.SECTION_STYLE["strat_show"] = picked if self.chk_dimstrat.isChecked() and picked else None
+
+    def _new_model_state(self):
+        mode, info, ics = getattr(self, "_last_group", ("litho", {}, {}))
+        return {"built": mode, "shown": mode, "info": info, "ics": ics, "fine": None}
+
+    def relabel_model(self):
+        """The open 3D model, built divided by 'Stratigraphy + lithology', switched to the division chosen now
+        (any of the three, back and forth) without computing the geometry again."""
+        st = getattr(self, "_model_state", None)
+        new_mode = self.cb_group.currentData()
+        if not st or st["built"] != "both" or not self.scene3d:
+            QMessageBox.information(self, "3D model", "Build the 3D model divided by 'Stratigraphy + lithology' "
+                                    "first; it can then be switched to the other divisions without a new "
+                                    "calculation.")
+            return
+        if new_mode == st["shown"]:
+            return
+        if st["fine"] is None:                       # the model as it was built (the finest division)
+            st["fine"] = ({n: list(v) for n, v in self.scene3d.items()}, dict(self.scene3d_bhs))
+        fine_solids, fine_bhs = st["fine"]
+        index = strat_sequence.GroupIndex(st["info"])
+        mapping = index.mapping(new_mode)
+        base_c = {lit: b.color() for lit, b in getattr(self, "btns", {}).items()}
+        base_p = {lit: b.currentData() for lit, b in getattr(self, "pat_boxes", {}).items()}
+        self._group_colors, self._group_patterns = {}, {}
+        for k, (u, lit) in st["info"].items():
+            new = mapping[k]
+            if new_mode == "strat" and u:
+                uc = self.strat_info.get(u, {}).get("color")
+                self._group_colors[new] = QColor(uc) if uc else (st["ics"].get(u) or QColor(Qt.GlobalColor.gray))
+                self._group_patterns[new] = ""
+            else:
+                if lit in base_c:
+                    self._group_colors[new] = base_c[lit]
+                if lit in base_p:
+                    self._group_patterns[new] = base_p[lit]
+        for name, solids in fine_solids.items():
+            self.scene3d[name] = strat_sequence.relabel_solids(solids, index, new_mode)
+        for name, bh in fine_bhs.items():
+            layers = [replace(L, litho=mapping.get(L.litho, L.litho)) for L in bh.layers]
+            self.scene3d_bhs[name] = replace(bh, layers=layers)
+        self.scene3d_colors.update(self._group_colors)
+        st["shown"] = new_mode
+        self.open_web_viewer()
+
+    def _strat_move(self, d):
+        r = self.lst_strat.currentRow()
+        if r < 0 or not 0 <= r + d < self.lst_strat.count():
+            return
+        it = self.lst_strat.takeItem(r)
+        self.lst_strat.insertItem(r + d, it)
+        self.lst_strat.setCurrentRow(r + d)
+        self._strat_list_changed()
+
+    def _strat_auto(self):
+        order, loops = strat_sequence.auto_order(self.boreholes)
+        self._strat_fill(order)
+        if loops:
+            self._msg("WARNING: the stratigraphy of the boreholes contradicts itself at: " + ", ".join(loops))
+        n = len(strat_sequence.find_conflicts(self.boreholes, order))
+        if n:
+            self._msg(f"WARNING: {n} places where the boreholes contradict the sequence.")
 
     def _tab_logs(self):
         w = QWidget()
@@ -2075,6 +2463,8 @@ class BoreholeDialog(QDialog):
         self.chk_logpat = QCheckBox("Lithologic patterns (FGDC) in the profiles")
         self.chk_logpat.setChecked(True)
         of.addRow(self.chk_logpat)
+        self.chk_legall = QCheckBox("Legend: the whole project (not only the shown boreholes)")
+        of.addRow(self.chk_legall)
         self.chk_logstrat = QCheckBox("Stratigraphy column next to the lithology column")
         self.chk_logstrat.setChecked(True)
         of.addRow(self.chk_logstrat)
@@ -2574,27 +2964,122 @@ class BoreholeDialog(QDialog):
         self._apply_lithology_visibility()
 
     # ---- data
-    def _msg(self, s):
+    def _msg(self, s, critical=False):
+        """Into the message box.  A serious error (critical=True: unreadable file, one-sheet workbook, no file
+        chosen, no data loaded, changed coordinate system) is also shown in a warning window (like 'No line');
+        warnings and information stay in the message box only (0.31.22)."""
         self.log.appendPlainText(tr(s))
+        if critical:
+            QMessageBox.warning(self, "Warning", tr(s))
 
-    def _file_changed(self, key, path):
+    def _path(self, key):
+        """The file of a table: the CSV file, or the workbook (both tables) - by the roll box in use."""
+        if self._src == "xlsx":
+            return self.fw_xl.filePath()
+        return (self.fw_bh if key == "bh" else self.fw_ly).filePath()
+
+    def _sheet_of(self, key, path):
+        return self.sheets[key].currentData() if self._src == "xlsx" and xlsx.is_xlsx(path) else None
+
+    def _csv_edited(self, key):
+        self._src = "csv"
+        self._reload_columns(key)
+
+    def _csv_delim_edited(self, key):
+        """A delimiter changed (also by a language change): only the CSV source is read again."""
+        if self._src == "csv":
+            self._reload_columns(key)
+
+    def _xlsx_sheet_edited(self, key):
+        self._src = "xlsx"
+        self._reload_columns(key)
+
+    def _source_toggled(self, src, collapsed):
+        """A roll box was opened: its source feeds the tables now (the columns are read again)."""
+        if collapsed:
+            return
+        self._src = src
+        if getattr(self, "_ui_ready", False) and not getattr(self, "_quiet_hint", False):
+            chosen = (self.fw_xl.filePath() if src == "xlsx"
+                      else self.fw_bh.filePath() or self.fw_ly.filePath())
+            if not chosen:
+                self._msg("First choose a file.", True)     # a serious error: the warning window
+        for key in ("bh", "ly"):
+            path = self._path(key)
+            if path and os.path.isfile(path):
+                self._reload_columns(key)
+            else:                                    # nothing chosen in this box: no columns of the other source
+                self.hdr[key] = None
+                self.hdr_idx[key] = None
+                for cb in self._combos(key).values():
+                    cb.clear()
+
+    def _show_source(self, src):
+        box = self.xl_box if src == "xlsx" else self.csv_box
+        self._src = src
+        self._quiet_hint = True                      # opened by the program (loading settings): no hint
+        try:
+            if hasattr(box, "setCollapsed"):
+                box.setCollapsed(False)
+        finally:
+            self._quiet_hint = False
+
+    def _fill_workbook(self, path):
+        """The sheets of the workbook into both drop-downs (the first one for the boreholes, the second for the
+        layers; the sheets chosen before stay when they exist)."""
+        names = xlsx.sheet_names(path)
+        for key, default in (("bh", 0), ("ly", 1)):
+            sh = self.sheets[key]
+            old = sh.currentText()
+            sh.blockSignals(True)
+            sh.clear()
+            for n in names:
+                sh.addItem(n, n)
+            sh.setCurrentIndex(names.index(old) if old in names else min(default, len(names) - 1))
+            sh.blockSignals(False)
+        return names
+
+    def _workbook_changed(self, path):
+        if not path or not os.path.isfile(path) or not xlsx.is_xlsx(path):
+            return
+        self._src = "xlsx"
+        try:
+            names = self._fill_workbook(path)
+        except Exception as e:
+            self._msg(f"Cannot read {path}: {e}", True)
+            return
+        if len(names) >= 2:
+            self._msg(f"The workbook has {len(names)} sheets: '{names[0]}' is used for the boreholes and "
+                      f"'{names[1]}' for the layers (change it in the drop-downs of the sheets).")
+            self.lbl_sheets.setVisible(False)
+        else:
+            warn = tr("The workbook has only one sheet: the boreholes and the layers need two sheets.")
+            self.lbl_sheets.setText(warn)
+            self.lbl_sheets.setVisible(True)
+            self._msg(warn, True)                     # serious: red text + yellow bar
+        for key in ("bh", "ly"):
+            self._reload_columns(key)
+
+    def _reload_columns(self, key):
+        path = self._path(key)
         if not path or not os.path.isfile(path):       # e.g. a path that is being typed
             return
         try:
-            header, _ = core.read_table(path, self.delims[key].currentData(), max_rows=1)
+            header, _ = core.read_table(path, self.delims[key].currentData(), max_rows=1,
+                                        sheet=self._sheet_of(key, path))
         except Exception as e:
             self.hdr[key] = None
             self.hdr_idx[key] = None
-            for cb in self.forms[key][1].values():     # no column names of the previous file
+            for cb in self._combos(key).values():     # no column names of the previous file
                 cb.clear()
-            self._msg(f"Cannot read {path}: {e}")
+            self._msg(f"Cannot read {path}: {e}", True)
             return
         # only columns with a heading are offered (blank headers were named "(column N)")
         kept = [i for i, h in enumerate(header) if not core.is_blank_header(h)]
         header = [header[i] for i in kept]
         self.hdr[key] = header
         self.hdr_idx[key] = kept
-        combos = self.forms[key][1]
+        combos = self._combos(key)
         crs_key = self.cb_crs.currentData() if hasattr(self, "cb_crs") else "sjtsk"
         for k, _, kw in self.fields[key]:
             if key == "bh" and k == "x":
@@ -2619,13 +3104,13 @@ class BoreholeDialog(QDialog):
         return idx[i] if idx is not None and i < len(idx) else i
 
     def load_data(self):
-        p1, p2 = self.fw_bh.filePath(), self.fw_ly.filePath()
+        p1, p2 = self._path("bh"), self._path("ly")
         if not p1 or not p2:
-            QMessageBox.warning(self, "Missing file", "Select both CSV files.")
+            QMessageBox.warning(self, "Missing file", "Select both files (CSV, or sheets of an Excel workbook).")
             return
         try:
-            h1, r1 = core.read_table(p1, self.delims["bh"].currentData())
-            h2, r2 = core.read_table(p2, self.delims["ly"].currentData())
+            h1, r1 = core.read_table(p1, self.delims["bh"].currentData(), sheet=self._sheet_of("bh", p1))
+            h2, r2 = core.read_table(p2, self.delims["ly"].currentData(), sheet=self._sheet_of("ly", p2))
             if any(c.currentIndex() < 0 for c in list(self.cb_bh.values()) + list(self.cb_ly.values())
                    if c not in (self.cb_bh["azimuth"], self.cb_bh["dip"], self.cb_ly["strat"])):
                 raise ValueError("Choose a column for every required field (a drop-down is empty).")
@@ -2638,7 +3123,7 @@ class BoreholeDialog(QDialog):
                 h1, r1, m1, h2, r2, m2, self.cb_crs.currentData(),
                 self._utm_zone(), bool(self.cb_utm_hemi.currentData()))
             if not bhs:                      # nothing valid: the previous data stay as they were
-                msg = "\n".join(warns[:10]) if warns else "No valid boreholes found in the CSV file."
+                msg = "\n".join(warns[:10]) if warns else "No valid boreholes found in the input file."
                 QMessageBox.warning(self, "No boreholes loaded", msg)
                 return
             # the column names are replaced only when the new data were built successfully
@@ -2651,6 +3136,11 @@ class BoreholeDialog(QDialog):
         except Exception as e:
             QMessageBox.critical(self, "Error", str(e))
             return
+        self._after_load(warns, self._source_crs_text())
+
+    def _after_load(self, warns, crs_text):
+        """The data are in self.boreholes: reset everything that was made from the previous data and fill the
+        tables of the tabs (after Load data and after the use of the layers of the project)."""
         self.clear_line()                    # the old line is in the CRS of the previous data
         self._loaded_sig = self._crs_signature()
         self._stale_warned = False
@@ -2670,7 +3160,7 @@ class BoreholeDialog(QDialog):
         self.box_lit.setVisible(False)       # the list is empty again
         n_l = sum(len(b.layers) for b in self.boreholes)
         self._msg(f"Loaded {len(self.boreholes)} boreholes, {n_l} layers "
-                  f"(input CRS: {self._source_crs_text()}).")
+                  f"(input CRS: {crs_text}).")
         if core.work_crs_authid() != core.source_crs_authid():
             self._msg(f"The file is in degrees or Web Mercator, which cannot be used for distances "
                       f"in metres: the plugin works in {core.work_crs_authid()} (UTM zone of the "
@@ -2680,7 +3170,8 @@ class BoreholeDialog(QDialog):
             self._msg(f"First borehole {b.name}: x={b.x:.2f}, y={b.y:.2f} ({core.work_crs_authid()})")
         for w in warns[:200]:
             self._msg("WARNING: " + w)
-        rep = quality.analyse(self.boreholes, warns, bool(self.strat_col))
+        self._strat_fill(strat_sequence.merge_order(self.strat_order, self.boreholes))
+        rep = quality.analyse(self.boreholes, warns, bool(self.strat_col), self.strat_order)
         self._msg(" ".join(quality.summary_lines(rep, tr)[1:]) if rep["findings"] else tr("No problems found."))
         lithos = core.lithologies(self.boreholes)
         defaults = core.default_colors(lithos)
@@ -2799,16 +3290,20 @@ class BoreholeDialog(QDialog):
             else:
                 widgets[name] = w.value()
         files = {}
-        for key, fw, combos in (("bh", self.fw_bh, self.cb_bh), ("ly", self.fw_ly, self.cb_ly)):
+        for key, _fw, combos in (("bh", self.fw_bh, self.cb_bh), ("ly", self.fw_ly, self.cb_ly)):
             if 0 not in tabs:
                 break
-            files[key] = {"path": fw.filePath(), "delimiter": self.delims[key].currentData(),
+            path = self._path(key)
+            files[key] = {"path": path, "delimiter": self.delims[key].currentData(),
+                          "sheet": self.sheets[key].currentText() if self._sheet_of(key, path) else "",
                           "columns": {k: cb.currentText() for k, cb in combos.items()}}
         litho = dict(self._pending_litho) if 1 in tabs else {}    # not yet applied entries are kept
         for lit, btn in (getattr(self, "btns", {}).items() if 1 in tabs else ()):
             litho[lit] = {"color": btn.color().name(), "grain": self.grain_boxes[lit].currentData(),
                           "pattern": self.pat_boxes[lit].currentData() or ""}
-        return config.make(widgets, files, litho, _plugin_version())
+        return config.make(widgets, files, litho, _plugin_version(),
+                           list(self.strat_order) if 1 in tabs else [],
+                           dict(self.strat_info) if 1 in tabs else {})
 
     def save_settings_to_file(self):
         tabs = self._ask_tabs("Save settings")
@@ -2820,6 +3315,8 @@ class BoreholeDialog(QDialog):
             return
         if not path.lower().endswith(".json"):
             path += ".json"
+            if not _replace_ok(self, path):
+                return
         try:
             text = config.dumps(self._collect_settings(tabs))
             with utils.atomic_open(path) as f:
@@ -2854,6 +3351,11 @@ class BoreholeDialog(QDialog):
         self._apply_settings(loaded, path)
 
     def _apply_settings(self, s, path=""):
+        if s.get("strat_info"):
+            self.strat_info = {u: dict(d) for u, d in s["strat_info"].items()}
+        if s.get("strat_sequence"):
+            self._strat_fill(strat_sequence.merge_order(s["strat_sequence"], self.boreholes)
+                             if self.boreholes else s["strat_sequence"])
         # 1. the files (the delimiter first: it re-reads the file; then the path; then the chosen columns)
         for key, fw, combos in (("bh", self.fw_bh, self.cb_bh), ("ly", self.fw_ly, self.cb_ly)):
             item = s["files"].get(key)
@@ -2866,8 +3368,25 @@ class BoreholeDialog(QDialog):
                 dl.setCurrentIndex(idx)
                 dl.blockSignals(False)
             if item["path"] and os.path.isfile(item["path"]):
-                fw.setFilePath(item["path"])
-                self._file_changed(key, item["path"])        # also when the path is the same as before
+                if xlsx.is_xlsx(item["path"]):
+                    if self.fw_xl.filePath() != item["path"]:
+                        self.fw_xl.blockSignals(True)
+                        self.fw_xl.setFilePath(item["path"])
+                        self.fw_xl.blockSignals(False)
+                        self._fill_workbook(item["path"])
+                    i_sh = self.sheets[key].findText(item.get("sheet", ""))
+                    if i_sh >= 0:
+                        self.sheets[key].blockSignals(True)
+                        self.sheets[key].setCurrentIndex(i_sh)
+                        self.sheets[key].blockSignals(False)
+                    self._show_source("xlsx")
+                else:
+                    fw.blockSignals(True)
+                    fw.setFilePath(item["path"])
+                    fw.blockSignals(False)
+                    self._show_source("csv")
+                self._reload_columns(key)              # also when the path is the same as before
+                combos = self.cb_bh if key == "bh" else self.cb_ly       # those of the source in use
                 for k, text in item["columns"].items():
                     cb = combos.get(k)
                     if cb is not None and cb.findText(text) >= 0:
@@ -2919,7 +3438,7 @@ class BoreholeDialog(QDialog):
     def save_style_template(self):
         entries = self._style_entries()
         if not entries:
-            QMessageBox.warning(self, "Style template", "Load data first: the table of the lithologies is empty.")
+            self._msg("Load data first: the table of the lithologies is empty.", True)
             return
         path, _ = QFileDialog.getSaveFileName(self, "Save style template", "lithology_style.json",
                                               "Style template (*.json)")
@@ -2927,6 +3446,8 @@ class BoreholeDialog(QDialog):
             return
         if not path.lower().endswith(".json"):
             path += ".json"
+            if not _replace_ok(self, path):
+                return
         try:
             with utils.atomic_open(path) as f:
                 f.write(config.dump_style(entries, _plugin_version()))
@@ -2972,36 +3493,174 @@ class BoreholeDialog(QDialog):
                 pb.setCurrentIndex(pb.findData(entry["pattern"]))
 
     def current_colors(self):
-        return {lit: b.color() for lit, b in getattr(self, "btns", {}).items()}
+        out = {lit: b.color() for lit, b in getattr(self, "btns", {}).items()}
+        out.update(getattr(self, "_group_colors", {}))           # keys of the division by stratigraphy
+        return out
+
+    def _grouped(self, bhs):
+        """The boreholes divided as chosen in 'Divide the model and the section by' (Lithology tab); the colours
+        and patterns of the new keys are kept for current_colors / current_patterns."""
+        mode = self.cb_group.currentData()
+        self._group_colors, self._group_patterns = {}, {}
+        new, info = strat_sequence.regroup(bhs, mode)
+        self._last_group = (mode, dict(info), {})
+        if not info:
+            return bhs
+        base_c = {lit: b.color() for lit, b in getattr(self, "btns", {}).items()}
+        base_p = {lit: b.currentData() for lit, b in getattr(self, "pat_boxes", {}).items()}
+        units = sorted({u for u, _l in info.values() if u})
+        ics = {}
+        for bh in bhs:
+            for L in bh.layers:
+                u = strat_sequence.unit_of(L)
+                if u and u not in ics and L.age is not None and L.age[0] == L.age[1]:
+                    ics[u] = QColor(core.STRAT_COLORS[L.age[0]])
+        fallback = core.default_colors(units)
+        self._last_group = (mode, dict(info), ics)
+        for key, (u, lit) in info.items():
+            if mode == "both" or not u:
+                if lit in base_c:
+                    self._group_colors[key] = base_c[lit]
+                if lit in base_p:
+                    self._group_patterns[key] = base_p[lit]
+            else:
+                uc = self.strat_info.get(u, {}).get("color")
+                self._group_colors[key] = ((QColor(uc) if uc else None) or ics.get(u) or fallback.get(u)
+                                           or QColor(Qt.GlobalColor.gray))
+                self._group_patterns[key] = ""
+        return new
 
     def current_grains(self):
         return {lit: b.currentData() for lit, b in getattr(self, "grain_boxes", {}).items()}
 
     def current_patterns(self):
-        return {lit: b.currentData() for lit, b in getattr(self, "pat_boxes", {}).items()}
+        out = {lit: b.currentData() for lit, b in getattr(self, "pat_boxes", {}).items()}
+        out.update(getattr(self, "_group_patterns", {}))
+        return out
+
+    def _offer_project_layers(self):
+        """No data in the plugin, but the project has the layers 'Boreholes' and 'Layers': offer to use them."""
+        pts, tbl = core.find_plugin_layers()
+        if pts is None or tbl is None or getattr(self, "_layers_declined", False):
+            return False
+        ask = QMessageBox.question(
+            self, tr("Layers in the project"),
+            tr("No data are loaded in the plugin, but the project has the layers 'Boreholes' and 'Layers'. "
+               "Use them for the models and the sections?"))
+        if ask != QMessageBox.StandardButton.Yes:
+            self._layers_declined = True
+            return False
+        return self.use_project_layers()
 
     def _need_data(self):
+        if not self.boreholes and self._offer_project_layers():
+            return True
         if not self.boreholes:
-            QMessageBox.warning(self, "No data", "Load data first (the Data tab).")
+            self._msg("No input data were imported: load data first (the Data tab), "
+                      "or use the layers of the project.", True)
             return False
         if self._loaded_sig is not None and self._crs_signature() != self._loaded_sig:
-            QMessageBox.warning(self, "Coordinate system changed",
-                                "The coordinate system settings (the Data tab) were changed after the data "
-                                "were loaded. Press Load data again so that the boreholes, the map "
-                                "layer, the sections and the 3D models use the new settings.")
+            self._msg("The coordinate system settings (the Data tab) were changed after the data "
+                      "were loaded. Press Load data again so that the boreholes, the map "
+                      "layer, the sections and the 3D models use the new settings.", True)
             return False
         return True
 
+    def _gpkg_path(self):
+        """The GeoPackage file for the layers (asked once; the same file while the layers use it); None = cancelled."""
+        for lyr in core.find_plugin_layers(marked_only=True):
+            src = lyr.source().split("|")[0] if lyr is not None and lyr.providerType() == "ogr" else ""
+            if src.lower().endswith(".gpkg"):
+                return src
+        start = os.path.join(os.path.expanduser("~"), "boreholes.gpkg")
+        path, _ = QFileDialog.getSaveFileName(self, tr("GeoPackage for the layers of the boreholes"), start,
+                                              "GeoPackage (*.gpkg)")
+        if not path:
+            return None
+        if not path.lower().endswith(".gpkg"):
+            path += ".gpkg"
+            if not _replace_ok(self, path):
+                return None
+        return path
+
     def add_points(self):
-        if self._need_data():
-            lyr = core.make_borehole_point_layer(self.boreholes)
-            if self.chk_proj.isChecked():
-                crs = QgsCoordinateReferenceSystem(core.source_crs_authid())
-                if crs.isValid():
-                    QgsProject.instance().setCrs(crs)     # the project uses the CRS of the CSV file
-            QgsProject.instance().addMapLayer(lyr)
-            self.bh_layer_id = lyr.id()
-            self.iface.mapCanvas().zoomToFullExtent()
+        """The point layer 'Boreholes' and the table 'Layers' (with the relation between them) in the project.  The
+        layers made earlier by the plugin are updated, not added again; a big data set goes to a GeoPackage file."""
+        if not self._need_data():
+            return
+        pts, tbl = core.find_plugin_layers(marked_only=True)
+        n_l = sum(len(b.layers) for b in self.boreholes)
+        path = None
+        if (pts is None or tbl is None) and core.want_gpkg(settings.get("layer_storage"), len(self.boreholes), n_l):
+            path = self._gpkg_path()
+            if path is None:
+                self._msg("No GeoPackage file chosen: the layers are temporary (they live only in this QGIS session).")
+        project = QgsProject.instance()
+        try:
+            with _busy():
+                new = []
+                if pts is None:
+                    pts = core.make_borehole_point_layer(self.boreholes)
+                    if path:
+                        pts = core.save_to_gpkg(pts, path, core.BOREHOLES_LAYER, True)
+                    new.append(pts)
+                else:
+                    core.clear_layer(pts)
+                    core.fill_borehole_points(pts, self.boreholes)
+                    pts.triggerRepaint()
+                if tbl is None:
+                    tbl = core.make_layers_table(self.boreholes, self.strat_col)
+                    if path:
+                        tbl = core.save_to_gpkg(tbl, path, core.LAYERS_TABLE, False)
+                    new.append(tbl)
+                else:
+                    core.clear_layer(tbl)
+                    core.fill_layers_table(tbl, self.boreholes, self.strat_col)
+                    tbl.triggerRepaint()
+                if self.chk_proj.isChecked():
+                    crs = QgsCoordinateReferenceSystem(core.source_crs_authid())
+                    if crs.isValid():
+                        project.setCrs(crs)     # the project uses the CRS of the CSV file
+                for lyr in new:
+                    project.addMapLayer(lyr)
+                core.set_relation(pts, tbl)
+        except Exception as e:                  # a file that cannot be written, a provider that refuses ...
+            core.log_warning(f"Adding the layers failed: {type(e).__name__}: {e}")
+            self._msg(tr("Cannot add the layers to the project: {0}").format(e), True)
+            return
+        self.bh_layer_id = pts.id()
+        nb = len(self.boreholes)
+        if path:
+            self._msg(tr("The layers 'Boreholes' ({0}) and 'Layers' ({1}) were added to the project and saved in the "
+                         "GeoPackage {2}").format(nb, n_l, path))
+        elif new:
+            self._msg(tr("The layers 'Boreholes' ({0}) and 'Layers' ({1}) were added to the project as temporary "
+                         "layers (lost when the project is closed).").format(nb, n_l))
+        else:
+            self._msg(tr("The layers 'Boreholes' ({0}) and 'Layers' ({1}) were updated in the project (no new "
+                         "layers were added).").format(nb, n_l))
+        self.iface.mapCanvas().zoomToFullExtent()
+
+    def use_project_layers(self):
+        """Take the boreholes from the layers 'Boreholes' and 'Layers' of the QGIS project (no file is loaded)."""
+        pts, tbl = core.find_plugin_layers()
+        if pts is None or tbl is None:
+            self._msg("The project has no point layer 'Boreholes' together with a table 'Layers' "
+                      "(fields borehole, from_m, to_m, lithology).", True)
+            return False
+        try:
+            with _busy():
+                bhs, warns = core.boreholes_from_layers(pts, tbl)
+        except Exception as e:
+            self._msg(tr("Cannot use the layers of the project: {0}").format(e), True)
+            return False
+        self.boreholes = bhs
+        self.bh_layer_id = pts.id()
+        self.ly_header = list(core.TABLE_FIELDS)
+        self.litho_col = "lithology"
+        self.strat_col = "stratigraphy" if any(lay.strat_text for b in bhs for lay in b.layers) else ""
+        self._after_load(warns, tr("layers of the QGIS project") + " " + core.work_crs_authid())
+        return True
 
     def _bh_layers(self):
         """The borehole point layer added by this plugin (by id), else layers named 'Boreholes'."""
@@ -3137,13 +3796,17 @@ class BoreholeDialog(QDialog):
 
         def build(desc_col, prof_col, merge, strat_col):
             view = self._log_view(bhs, desc_col, prof_col, merge, strat_col)
-            colors, grains, pats = self._log_style(view)
+            whole = (self._log_view(self.boreholes, desc_col, prof_col, merge, strat_col)
+                     if self.chk_legall.isChecked() else None)
+            colors, grains, pats = self._log_style(list(view) + list(whole or []))
             if kind == "profiles":
                 cmds = logs.build_profiles(view, colors, pats, mode, scale, logs.qt_measure(),
-                                           show_pat, strat_col != NO_STRAT)
+                                           show_pat, strat_col != NO_STRAT, True, self.strat_order,
+                                           self.chk_legendgroup.isChecked(), whole)
             else:
                 cmds = logs.build_records(view, colors, grains, pats, scale, logs.qt_measure(),
-                                          mode=mode)
+                                          mode=mode, strat_order=self.strat_order,
+                                          strat_group=self.chk_legendgroup.isChecked(), whole=whole)
             return logs.to_scene(cmds, pscale)
 
         def table(desc_col, prof_col, merge, strat_col):
@@ -3283,10 +3946,11 @@ class BoreholeDialog(QDialog):
 
     def use_selected(self):
         lyr = self.iface.activeLayer()
-        if lyr is None or not hasattr(lyr, "selectedFeatures") or not lyr.selectedFeatures():
+        if lyr is None or not hasattr(lyr, "selectedFeatureCount") or not lyr.selectedFeatureCount():
             QMessageBox.warning(self, "Selection", "Select a line feature in the active layer.")
             return
-        g = lyr.selectedFeatures()[0].geometry()
+        feat = next(iter(lyr.getSelectedFeatures()), None)       # only the first one, not thousands in memory
+        g = feat.geometry() if feat is not None else None
         if g is None or g.isNull() or g.isEmpty():
             QMessageBox.warning(self, "Selection", "The selected feature has an empty geometry.")
             return
@@ -3383,8 +4047,12 @@ class BoreholeDialog(QDialog):
             QMessageBox.warning(self, "No line", "Define the section line first.")
             return
         try:
-            proj = core.project_boreholes(self.section_pts, self.boreholes, self.sp_off.value(),
-                                          self.sp_gap.value())
+            src = self._grouped(self.boreholes)
+            if self.chk_seqcorr.isChecked():                       # 0.31.4: the user's sequence orders the units
+                src, used_seq = strat_sequence.order_ages(src, self.strat_order, len(core.STRAT_LABELS))
+                if used_seq:
+                    self._msg("The stratigraphic sequence was used as the age of the units in the correlation.")
+            proj = core.project_boreholes(self.section_pts, src, self.sp_off.value(), self.sp_gap.value())
             core.apply_cross_dip(proj, self.cb_xdip.currentData(), self.sp_xdip.value())
         except Exception as e:
             QMessageBox.warning(self, "2D section", f"{type(e).__name__}: {e}")
@@ -3461,6 +4129,8 @@ class BoreholeDialog(QDialog):
         """Slot of the bridge (main thread): cut the model and give the polygons back to the viewer, which shows
         them in its card '2D sections' without opening a window in QGIS."""
         try:
+            if _LongTask.active:                # the event loop of a long calculation must not start another one
+                raise ValueError("The plugin is busy with a calculation - try again in a moment.")
             models = dict(self.scene3d)
             if not models or not self.boreholes:
                 raise ValueError("There is no 3D model of the plugin's viewer in this session.")
@@ -3488,6 +4158,8 @@ class BoreholeDialog(QDialog):
     def _on_sections_request(self, batch):
         """Slot of the bridge / the file: a checked batch of sections (0.29.1)."""
         try:
+            if _LongTask.active:
+                raise ValueError("The plugin is busy with a calculation - send the sections again in a moment.")
             self.create_sections_from_3d(batch)
         except Exception as e:                 # a slot must not raise: the user sees what failed
             core.log_warning(f"Section from the 3D viewer failed: {type(e).__name__}: {e}")
@@ -3745,6 +4417,9 @@ class BoreholeDialog(QDialog):
     def _section_options(self):
         self._apply_style(self._section_style())
         colors = self.current_colors()
+        # 0.31.5: with the Bedrock slope switched on, the cover / bedrock boundary is found from the sequence
+        cover = strat_sequence.cover_units(self.boreholes, self.strat_info) if self.sp_bed.value() > 0 else set()
+        core.SECTION_STYLE["cover_units"] = cover or None
         opts = (self.sp_vex.value(), self.chk_corr.isChecked(), self.chk_lab.isChecked(),
                 self.sp_curv.value(), self.sp_round.value(), self.chk_merge.isChecked(),
                 self.chk_dip.isChecked(), self.chk_trans.isChecked())
@@ -3780,7 +4455,7 @@ class BoreholeDialog(QDialog):
     def create_grid(self):
         if not self._need_data():
             return
-        bhs = self._bh_subset()
+        bhs = self._grouped(self._bh_subset())
         mode = "depth" if self.cb_gmode.currentIndex() == 1 else "elevation"
         smooth = self.cb_gmethod.currentIndex() == 0
         est = model3d.estimate_full_model(bhs, self.sp_cell.value(), smooth,
@@ -3808,6 +4483,9 @@ class BoreholeDialog(QDialog):
                         self.sp_maxd.value(),
                         "rectangle" if self.cb_extent.currentIndex() == 1 else "hull")
                     name, layer_group = "Full model", "3D full model"
+                    # 0.31.1: the bodies are listed from the oldest unit (base) to the youngest (ground)
+                    solids = strat_sequence.sort_oldest_first(solids, [L for b in bhs for L in b.layers],
+                                                              self.strat_order)
                     what = (f"Full model ({info['bodies']} smooth bodies, mesh {info['cell']:.1f} m)")
                 else:
                     prisms, info = model3d.grid_model(bhs, self.sp_cell.value(), self.sp_dz.value(),
@@ -3827,6 +4505,7 @@ class BoreholeDialog(QDialog):
             e = failure
             QMessageBox.warning(self, "3D full model", str(e))
             return
+        self._model_state = self._new_model_state()
         # one of the two methods replaces the other result in the viewer
         for old in ("Full model", "Grid blocks"):
             if old != name:
@@ -3955,6 +4634,8 @@ class BoreholeDialog(QDialog):
         as_dxf = low.endswith(".dxf") or (not low.endswith(".obj") and "dxf" in chosen.lower())
         if not low.endswith((".obj", ".dxf")):
             path += ".dxf" if as_dxf else ".obj"
+            if not _replace_ok(self, path):
+                return
         checked = self._geometry_gate(dict(self.export_models), "the export")
         if checked is None:
             return
@@ -4089,7 +4770,9 @@ class BoreholeDialog(QDialog):
                                              textures=self._textures(lithos),
                                              defaults=settings.viewer_defaults(), i18n=i18n.viewer_bundle(),
                                              i18n_cs=i18n.viewer_bundle_cs(), lang=i18n.language(),
-                                             hidden=self._hidden_lithologies())
+                                             hidden=self._hidden_lithologies(),
+                                             strat=strat_sequence.viewer_info(
+                                                 list(self.scene3d_bhs.values()), self.strat_order, self.strat_info))
                 bridge = viewer3d_window.section_bridge()
                 if bridge is not None and not getattr(self, "_bridge_hooked", False):
                     bridge.received.connect(self._on_section_request)       # delivered in the main thread
@@ -4161,7 +4844,10 @@ class BoreholeDialog(QDialog):
     def build_network(self):
         if not self._need_data():
             return
-        bhs = model3d.drop_coincident([b for b in self._bh_subset() if b.layers])
+        src = self._grouped(self._bh_subset())                        # 0.31.4: the division by stratigraphy
+        if self.chk_seqcorr.isChecked():
+            src, _used = strat_sequence.order_ages(src, self.strat_order, len(core.STRAT_LABELS))
+        bhs = model3d.drop_coincident([b for b in src if b.layers])
         failure = None
         with _busy():
             try:
@@ -4208,6 +4894,7 @@ class BoreholeDialog(QDialog):
             QMessageBox.warning(self, "3D fence model", str(e))
             return
         self._report_geometry_issues()
+        self._model_state = self._new_model_state()
         cols = dict(colors)
         cols["Borehole"] = core.QColor(20, 20, 20)
         self._finish_model({"Fence panels": solids, "Fence volume": volume}, cols,
