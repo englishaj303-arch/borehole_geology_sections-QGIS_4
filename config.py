@@ -244,9 +244,10 @@ def load_section(text):
     if "sheet" in st:
         style["sheet"] = st["sheet"]
     for k in _BOOLS:
-        if not isinstance(st.get(k, True), bool):
+        val = st.get(k, True)
+        if not isinstance(val, bool):
             raise ValueError(f"invalid {k}")
-        style[k] = st.get(k, True)
+        style[k] = val
 
     faults = data.get("faults", {})
     if not isinstance(faults, dict) or len(faults) > 1000:

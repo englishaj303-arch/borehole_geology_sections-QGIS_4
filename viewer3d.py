@@ -637,10 +637,14 @@ def clean_strat(info):
     if not isinstance(info, dict) or not isinstance(info.get("order"), list):
         return {}
     order = [u for u in info["order"] if isinstance(u, str) and 0 < len(u) <= 200][:500]
-    unit_of = {str(k): v for k, v in (info.get("unit_of") or {}).items() if v in order}
-    cover = [u for u in info.get("cover") or [] if u in order]
+    raw_unit_of = info.get("unit_of")
+    unit_of = ({str(k): v for k, v in raw_unit_of.items() if v in order}
+               if isinstance(raw_unit_of, dict) else {})
+    raw_cover = info.get("cover")
+    cover = [u for u in (raw_cover if isinstance(raw_cover, list) else []) if u in order]
     units_of = {}
-    for k, us in (info.get("units_of") or {}).items():
+    raw_units_of = info.get("units_of")
+    for k, us in (raw_units_of.items() if isinstance(raw_units_of, dict) else ()):
         if isinstance(us, list):
             ok = [u for u in us if u in order][:500]
             if ok:

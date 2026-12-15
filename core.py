@@ -829,6 +829,8 @@ def build_boreholes(h1, r1, m1, h2, r2, m2, crs_key="sjtsk", utm_zone=None, utm_
             if az is None:
                 warnings.append(f"Boreholes file, line {n} ({name}): invalid azimuth '{raw_az}' - assumed 0")
                 az = 0.0
+            elif az == 360.0:
+                az = 0.0                   # 360 deg is a usual way to write the north
             elif az < 0.0 or az > 360.0:
                 warnings.append(f"Boreholes file, line {n} ({name}): azimuth {az:g} outside 0..360 deg - normalized")
                 az = az % 360.0
@@ -3652,7 +3654,14 @@ def boreholes_from_layers(pts, tbl):
         if g is None or g.isNull() or g.isEmpty():
             warnings.append(f"Borehole {name}: no geometry - skipped")
             continue
-        p = g.asPoint()
+        if g.isMultipart():                      # a multi-point layer: the first point
+            mp = g.asMultiPoint()
+            if not mp:
+                warnings.append(f"Borehole {name}: empty multi-point geometry - skipped")
+                continue
+            p = mp[0]
+        else:
+            p = g.asPoint()
         z = _num(f["z"]) if pts.fields().indexFromName("z") >= 0 else None
         if z is None:
             z = _num(getattr(g.constGet(), "z", lambda: 0.0)()) or 0.0
@@ -3663,6 +3672,8 @@ def boreholes_from_layers(pts, tbl):
             warnings.append(f"Borehole {name} is in the layer more than once - the first one is used")
             continue
         bhs[name] = Borehole(name, p.x(), p.y(), z, depth or 0.0, [], az or 0.0, dip or 0.0)
+    if not _has_fields(tbl, ("borehole", "from_m", "to_m", "lithology")):
+        raise ValueError("The table 'Layers' is missing a required field (borehole, from_m, to_m, lithology).")
     has_strat = tbl.fields().indexFromName("stratigraphy") >= 0
     n_bad = 0
     for f in tbl.getFeatures():

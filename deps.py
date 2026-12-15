@@ -64,10 +64,13 @@ def version(key):
 
 
 def _major(text):
-    try:
-        return int(str(text).split(".")[0])
-    except ValueError:
-        return 0
+    digits = ""
+    for ch in str(text).strip():          # "2.1", "v2.1", "2.0.0rc1": the first number
+        if ch.isdigit():
+            digits += ch
+        elif digits:
+            break
+    return int(digits) if digits else 0
 
 
 def available(key):

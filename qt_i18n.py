@@ -12,7 +12,7 @@ from qgis.PyQt.QtWidgets import (QAbstractButton, QComboBox, QGroupBox, QLabel, 
 
 from .i18n import tr
 
-EN_ROLE = int(Qt.ItemDataRole.UserRole) + 777
+EN_ROLE = int(Qt.ItemDataRole.UserRole) + 777   # a high offset: no other role of Qt / QGIS uses it
 _P = "_en_"
 
 

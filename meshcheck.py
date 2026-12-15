@@ -514,7 +514,10 @@ def check_model(models, tol=TOL, gap_max=GAP_MAX, progress=None, pairs=True, max
         if pairs:
             prepared.append(_Prepared(faces, lit, g, i, tol))
     overlaps, gaps, skipped = [], [], 0
-    if pairs and len(prepared) > 1 and (max_seconds is None or time.time() - t0 < max_seconds):
+    if pairs and len(prepared) > 1 and max_seconds is not None and time.time() - t0 >= max_seconds:
+        # the time is over before the pairs: none of them is tested, and the report says so
+        skipped = sum(1 for _ in _box_pairs([p.box for p in prepared], max(OVERLAP_MIN, 5 * tol)))
+    elif pairs and len(prepared) > 1:
         if progress:
             progress(total, total)
         label = [f"{p.group} #{p.index} ({p.lit})" for p in prepared]

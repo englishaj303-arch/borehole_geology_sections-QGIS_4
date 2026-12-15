@@ -113,7 +113,8 @@ def write_obj(path, models, colors, center=False, crs_text="", progress=None):
     mtl_name = base + ".mtl"
     ntri = 0
     # both files are written under temporary names and put in place together: an error leaves neither changed
-    with utils.atomic_open(os.path.join(os.path.dirname(path), mtl_name)) as m, utils.atomic_open(path) as f:
+    mtl_path = os.path.join(os.path.dirname(os.path.abspath(path)), mtl_name)
+    with utils.atomic_open(mtl_path) as m, utils.atomic_open(path) as f:
         m.write("# Borehole Geology Sections - colours of the lithologies\n")
         for o in mesh["objects"]:
             r, g, b = (c / 255.0 for c in o["color"])

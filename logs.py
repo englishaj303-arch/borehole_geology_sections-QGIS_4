@@ -173,6 +173,9 @@ STRAT_W = 66.0
 
 def strat_color(age):
     """Colour of a period; a span of several periods gets the mean of its two ends."""
+    if not isinstance(age, (tuple, list)) or len(age) < 2:
+        return "#cccccc"
+
     def col(i):                       # an unknown period (damaged input) is plain grey, not a crash
         return STRAT_COLORS[i] if isinstance(i, int) and 0 <= i < len(STRAT_COLORS) else "#cccccc"
     a, b = col(age[0]), col(age[1])
@@ -227,7 +230,7 @@ def build_profiles(bhs, colors, patterns, mode="depth", px_per_m=0.0, measure=ap
     ruler_x = 70.0
     lo, hi = (v_top, v_bot) if mode == "depth" else (v_bot, v_top)
     _ruler(cmds, ruler_x, y_of, lo, hi, k)
-    cmds.append(_text("Depth [m]" if mode == "depth" else "Altitude [m a.s.l.]",
+    cmds.append(_text(tr("Depth [m]") if mode == "depth" else tr("Altitude [m a.s.l.]"),
                       ruler_x - 54, TOP - 40, 9, "l", bold=True))
 
     sw = STRAT_W if show_strat and any(strat_text_of(L) or L.age is not None
@@ -243,7 +246,7 @@ def build_profiles(bhs, colors, patterns, mode="depth", px_per_m=0.0, measure=ap
         if bh.dip > 0:
             cmds.append(_text(tr(f"az {bh.azimuth:g}°, incl {bh.dip:g}°"),
                               x0 + COL_W / 2, TOP - 40, 8, "c"))
-        cmds.append(_text("Lithology", x0 + COL_W / 2, TOP - 20, 8, "c"))
+        cmds.append(_text(tr("Lithology"), x0 + COL_W / 2, TOP - 20, 8, "c"))
         # ground marker
         ytop = y_of(0.0 if mode == "depth" else z0)
         cmds.append(_rect(x0, ytop - 5, COL_W, 5, "#ffffff", "#000000", 0.8, "ground"))
@@ -277,7 +280,7 @@ def build_profiles(bhs, colors, patterns, mode="depth", px_per_m=0.0, measure=ap
             cmds.append(_rect(x0, y_of(a), COL_W, y_of(b) - y_of(a), "#ffffff", "#000000", 0.6))
         # stratigraphy column
         if sw:
-            cmds.append(_text("Stratigraphy", sx + sw / 2, TOP - 20, 8, "c"))
+            cmds.append(_text(tr("Stratigraphy"), sx + sw / 2, TOP - 20, 8, "c"))
             for t, b, age, txt in strat_blocks(layers):
                 a = t if mode == "depth" else bh.z_at(t)
                 bb = b if mode == "depth" else bh.z_at(b)
@@ -380,7 +383,7 @@ def build_records(bhs, colors, grains, patterns=None, px_per_m=0.0, measure=appr
         lo, hi = (v_top, v_bot) if mode == "depth" else (v_bot, v_top)
         _ruler(cmds, x0 - 6, y_of, lo, hi, k)      # same labels as the width lab_w was measured with
         if n == 0:
-            cmds.append(_text("Depth [m]" if mode == "depth" else "Altitude [m a.s.l.]",
+            cmds.append(_text(tr("Depth [m]") if mode == "depth" else tr("Altitude [m a.s.l.]"),
                               x0 - 60, REC_TOP - HEAD_H - 12, 9, "l", bold=True))   # not under the name
         cmds.append(_text(bh.name, x0 + gw / 2, REC_TOP - HEAD_H - 46, 14, "c", bold=True))
         if bh.dip > 0:                  # inclined hole: the depths are measured along the hole

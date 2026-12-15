@@ -59,8 +59,10 @@ class BoreholePlugin:
         def close_dialog():
             if self.dlg:
                 dlg, self.dlg = self.dlg, None
-                dlg.cleanup()
-                dlg.deleteLater()
+                try:
+                    dlg.cleanup()
+                finally:                     # the window is released even when the cleanup fails
+                    dlg.deleteLater()
 
         step("removing the menu item", remove_action)
         step("closing the dialog", close_dialog)
