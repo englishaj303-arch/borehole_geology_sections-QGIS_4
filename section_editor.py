@@ -188,7 +188,12 @@ class SectionEditor(QGroupBox):
 
     def _d_z(self, x, y):
         g = self.geo
-        return x / g["kx"] + g["d0"], g["zmax"] - y / g["ky"]
+        d = x / g["kx"] + g["d0"]
+        z = g["zmax"] - y / g["ky"]
+        terr = g.get("terr")
+        if terr is not None:                    # 0.32.0: with a DEM the drawing is moved by the relief
+            z -= terr(d)
+        return d, z
 
     def set_tool(self, tool):
         self.cancel()

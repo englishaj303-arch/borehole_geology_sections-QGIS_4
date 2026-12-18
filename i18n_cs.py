@@ -384,8 +384,8 @@ UI_CS = {
     "Show stratigraphic boundaries": "Zobrazit stratigrafické hranice",
     "Show ground surface line (green)": "Zobrazit čáru terénu (zelená)",
     "Lithologic patterns (FGDC)": "Litologické šrafy (FGDC)",
-    "Mouse wheel = zoom, drag = pan (editing tools: middle button = pan)":
-        "Kolečko myši = přiblížení, tažení = posun (nástroje úprav: prostřední tlačítko = posun)",
+    "Mouse wheel = zoom, Shift + wheel = scroll up / down, drag = pan (editing tools: middle button = pan)":
+        "Kolečko myši = přiblížení, Shift + kolečko = posun nahoru / dolů, tažení = posun (nástroje úprav: prostřední tlačítko = posun)",
     "The scene is empty - nothing to export.": "Scéna je prázdná - není co exportovat.",
     "The section is too large for a PNG image even at a low resolution. Export it to SVG or PDF instead.":
         "Řez je příliš velký pro obrázek PNG i při nízkém rozlišení. Exportujte jej do SVG nebo PDF.",
@@ -766,6 +766,19 @@ UI_CS = {
     "NumPy is part of QGIS; SciPy, shapely and trimesh are used when they are installed. They speed up the full model, the cutting of many sections, the checking of the solids and the tie-lines; the result is the same. Without them, or when this is off, the plugin calculates in pure Python (the Settings tab shows which library is used).": "NumPy je součástí QGIS; SciPy, shapely a trimesh se použijí, když jsou nainstalované. Zrychlují plný model, řezání mnoha řezů, kontrolu těles a tie-lines; výsledek je stejný. Bez nich, nebo když je volba vypnutá, plugin počítá v čistém Pythonu (karta Nastavení ukazuje, která knihovna se používá).",
     "Check the geometry of the solids before exporting or cutting a model": "Zkontrolovat geometrii těles před exportem nebo řezáním modelu",
     "Looks for open surfaces, degenerate faces, flipped faces, overlaps and gaps between neighbouring solids and shows a warning; the solids can be repaired (close vertices welded, holes capped, faces turned outwards).": "Hledá otevřené plochy, degenerované plochy, obrácené plochy, překryvy a mezery mezi sousedními tělesy a zobrazí upozornění; tělesa lze opravit (sloučit blízké vrcholy, zavřít díry, otočit plochy ven).",
+    "Ground surface from the DEM (relief raster)": "Terén z DMT (rastr reliéfu)",
+    "The ground between the boreholes follows the DEM along the section line, like the 3D models: the section is moved up and down by the profile of the DEM minus the straight line between the collars (zero at every borehole, the layers keep their thickness under the ground). The raster is chosen in the Common settings of the 3D model tab. Without it, or where the DEM has no value, the ground is the straight line between the collars.": "Terén mezi vrty sleduje DMT podél linie řezu, stejně jako 3D modely: řez se posune nahoru a dolů o profil DMT minus přímku mezi ústími vrtů (u každého vrtu je posun nulový, vrstvy si pod terénem zachovají mocnost). Rastr se vybírá ve Společném nastavení na kartě 3D model. Bez něj, nebo kde DMT nemá hodnotu, je terén přímka mezi ústími vrtů.",
+    "DEM: ": "DMT: ",
+    "No DEM is chosen - select the raster in the Common settings of the 3D model tab.": "Není vybráno žádné DMT - vyberte rastr ve Společném nastavení na kartě 3D model.",
+    "The ground surface from the DEM is on, but no DEM is chosen (3D model tab, Common settings) - the section has the straight ground.": "Terén z DMT je zapnutý, ale není vybráno žádné DMT (karta 3D model, Společné nastavení) - řez má rovný terén.",
+    "The DEM has no value along the section line - the section has the straight ground.": "DMT nemá podél linie řezu žádnou hodnotu - řez má rovný terén.",
+    "The DEM covers only {} % of the section line; the rest is interpolated.": "DMT pokrývá jen {0} % linie řezu, zbytek je dopočítán.",
+    "Vertical exaggeration (V : H)": "Převýšení (V : H)",
+    "The exaggeration that fits the section into the window (the height of the drawing is about 45 % of its width).": "Převýšení, při kterém se řez vejde do okna (výška výkresu je asi 45 % jeho šířky).",
+    "Vertical exaggeration of the section (height : length). A tall drawing goes beyond the window: use the vertical scroll bar or Shift + the mouse wheel. 'Fit' shows the whole drawing again.": "Převýšení řezu (výška : délka). Vysoký výkres přesáhne okno: použijte svislý posuvník nebo Shift + kolečko myši. Tlačítko Fit ukáže celý výkres znovu.",
+    "(auto)": "(auto)",
+    "A raster layer of the relief. The ground surface of the fence model, of the full model and (with the check box on the 2D section tab) of the 2D section follows it; without a DEM the ground is interpolated from the borehole collars.": "Rastrová vrstva reliéfu. Terén plotového modelu, úplného modelu a (se zaškrtnutím na kartě 2D řez) 2D řezu ji sleduje; bez DMT se terén interpoluje z ústí vrtů.",
+    "Spacing of the DEM samples along a panel of the fence model (DEM: Common settings).": "Rozestup vzorků DMT podél panelu plotového modelu (DMT: Společné nastavení).",
 }
 
 

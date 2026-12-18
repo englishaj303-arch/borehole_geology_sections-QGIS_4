@@ -28,6 +28,7 @@ from . import section_labels as _sl
 from . import legend as _legend
 from . import xlsx
 from . import strat_sequence
+from . import terrain as _terrain
 
 LOG_TAG = "Borehole Geology"
 
@@ -2943,8 +2944,12 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
                         curvature=0.6, roundness=0.6, merge_same=False,
                         use_dip=True, transitions=True, faults=None, bedrock_dip=0.0,
                         strat_lines=True, patterns=None, off_tol=OFF_LINE_TOL,
-                        edits=None, poly_cache=None, ext=None):
+                        edits=None, poly_cache=None, ext=None, terrain=None):
     """Return a QGraphicsScene with the cross section. vexag<=0 -> auto.
+
+    terrain (terrain.Terrain, 0.32.0) = the DEM sampled along the section line: the ground between the boreholes
+    follows the relief (the section between the boreholes is moved up and down by the DEM profile minus the chord
+    through the collars, zero at every borehole); not used with `ext` (the polygons of the 3D model).
 
     ext (see section_ext) = a section cut out of the 3D model in the 3D viewer (0.29.0): its polygons and fault
     lines replace the correlation of the boreholes (the boreholes of the corridor are still drawn as columns,
@@ -2979,13 +2984,20 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
     d0, d1, zmax, zmin = ext["bounds"] if ext is not None else _section_bounds(proj)
     span = max(d1 - d0, 1.0)
     kx = 1000.0 / span
-    zr = max(zmax - zmin, 1.0)
-    ky = kx * vexag if vexag > 0 else 450.0 / zr
     h_scale = SECTION_STYLE["hscale"]
     if h_scale:                     # print scale: a metre of the terrain has its true size on paper
         kx = _sl.px_per_metre(h_scale)
-        ky = kx * (vexag if vexag > 0 else 1.0)
     cw = 16.0
+    terr = None                     # 0.32.0: the offset of the DEM relief (a function of d), None = straight ground
+    if terrain is not None and ext is None:
+        terr = terrain.offsets(0.5 * cw / kx + 1e-3)
+        zmax = max(zmax, terr.max_ground)          # the relief may rise above the highest collar
+        zmin = min(zmin, zmin + terr.min_off)      # and the bottoms of the polygons are moved with it
+    zr = max(zmax - zmin, 1.0)
+    if h_scale:
+        ky = kx * (vexag if vexag > 0 else 1.0)
+    else:
+        ky = kx * vexag if vexag > 0 else 450.0 / zr
 
     def X(d):
         return (d - d0) * kx
@@ -3069,6 +3081,8 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
         if edits is not None and (edits.shifts or edits.lenses):
             polys, meta, bad = apply_edit_geometry(polys, meta, edits, X, Y, ky)
             missing += bad
+        if terr is not None:                      # the DEM: the polygons follow the relief (after the edits)
+            polys, flines = _warp_to_terrain(polys, flines, terrain, terr, d0, kx, ky)
         # "merge neighbouring layers of the same lithology": polygons of the same lithology (and
         # age) that touch are drawn as ONE shape, so no outline runs through the lithology
         if merge_same:
@@ -3287,12 +3301,19 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
                 it.setZValue(6)
                 mark_items.append(it)
 
-    # terrain (connects borehole collars)
+    # terrain (connects borehole collars; with a DEM it follows the relief)
     pen = QPen(QColor(40, 120, 40), 1.6)
-    for a, b in zip(proj, proj[1:]):
-        it = scene.addLine(X(a.d_top), Y(a.z_at(0.0)), X(b.d_top), Y(b.z_at(0.0)), pen)
-        it.setZValue(3)
-        terrain_items.append(it)
+    if terr is not None and len(proj) > 1:
+        prof = terr.profile(min(p.d_top for p in proj), max(p.d_top for p in proj))
+        for (da, za), (db, zb) in zip(prof, prof[1:]):
+            it = scene.addLine(X(da), Y(za), X(db), Y(zb), pen)
+            it.setZValue(3)
+            terrain_items.append(it)
+    else:
+        for a, b in zip(proj, proj[1:]):
+            it = scene.addLine(X(a.d_top), Y(a.z_at(0.0)), X(b.d_top), Y(b.z_at(0.0)), pen)
+            it.setZValue(3)
+            terrain_items.append(it)
 
     # legend
     lx, ly = xr + 25, Y(zmax)
@@ -3331,7 +3352,8 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
         scale_txt = (f", scale {_sl.format_scale(h_scale)} (vertical "
                      f"{_sl.format_scale(_sl.vscale_from_vexag(h_scale, ky / kx))})")
     text(f"{ext['title'] if ext is not None else 'Geological cross section'} - {len(proj)} boreholes, "
-         f"length {span:.1f} m, V:H = {ky / kx:.1f}:1{scale_txt}", ax, Y(zmax) - 82, 11, "l", True)
+         f"length {span:.1f} m, V:H = {ky / kx:.1f}:1{scale_txt}" + (", terrain: DEM" if terr is not None else ""),
+         ax, Y(zmax) - 82, 11, "l", True)
 
     # names of the geological units inside the polygons + collision-free placing of the labels
     unit_items = _place_section_labels(text, all_texts, movable, shapes, colors, patterns,
@@ -3343,11 +3365,25 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
                  "zmax": zmax, "line": None,
                  "strat_items": strat_items, "terrain_items": terrain_items,
                  "hatch_items": hatch_items, "tie_items": tie_items, "unit_items": unit_items,
-                 "h_scale": h_scale, "legend": list(used), "span": span, "zr": zr,
+                 "h_scale": h_scale, "legend": list(used), "span": span, "zr": zr, "terr": terr,
                  # for the editing tools
                  "meta": meta, "links": links, "link_items": link_items,
                  "mark_items": mark_items, "col_layers": col_layers, "edits_missing": missing}
     return scene
+
+
+def _warp_to_terrain(polys, flines, terrain, off, d0, kx, ky):
+    """The correlation polygons (and the fault lines) of a section moved vertically by the offset of the DEM.  The
+    edges are first cut at the vertical lines of the profile grid (terrain.densify_ring: an absolute grid, so
+    neighbouring polygons stay glued together), then every vertex is moved by off(d)."""
+    step_x = terrain.step * kx
+    origin = (terrain.d0 - d0) * kx
+    out = []
+    for pts, lit, age in polys:
+        ring = _terrain.densify_ring(pts, step_x, origin)
+        out.append((_terrain.warp_points(ring, off, d0, kx, ky), lit, age))
+    lines = [_terrain.warp_points(_terrain.densify_line(f, step_x, origin), off, d0, kx, ky) for f in flines]
+    return out, lines
 
 
 MERGE_CLOSE = 0.6           # scene units: polygons of one lithology closer than 2x this are joined

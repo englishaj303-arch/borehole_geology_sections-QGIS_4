@@ -10,7 +10,7 @@ from qgis.PyQt.QtWidgets import (
     QTableWidgetItem, QHeaderView, QDoubleSpinBox, QGraphicsView, QFileDialog,
     QSplitter, QSpinBox, QScrollArea, QFrame, QAbstractItemView, QListWidget, QListWidgetItem,
     QApplication, QInputDialog, QLineEdit, QListView, QProgressDialog,
-    QGraphicsRectItem, QGraphicsSimpleTextItem, QColorDialog,
+    QGraphicsRectItem, QGraphicsSimpleTextItem, QColorDialog, QSlider,
 )
 from qgis.core import (
     Qgis, QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsCsException, QgsGeometry,
@@ -33,9 +33,9 @@ import time
 from dataclasses import replace
 
 from . import (accel, config, core, deps, export3d, i18n, logs, meshcheck, model3d, patterns, quality, section_labels,
-               settings, strat_sequence, utils, xlsx, viewer3d, viewer3d_window)
+               settings, strat_sequence, terrain, utils, xlsx, viewer3d, viewer3d_window)
 from .i18n import tr
-from .qt_i18n import MessageBox as QMessageBox, english_text, find_english, retranslate
+from .qt_i18n import EN_ROLE, MessageBox as QMessageBox, english_text, find_english, retranslate
 from . import edits as _edits
 from .section_editor import SectionEditor
 
@@ -326,6 +326,11 @@ class _View(QGraphicsView):
     _pan_last = None
 
     def wheelEvent(self, e):
+        if e.modifiers() & Qt.KeyboardModifier.ShiftModifier:      # 0.32.0: Shift + wheel scrolls up / down
+            bar = self.verticalScrollBar()
+            bar.setValue(bar.value() - e.angleDelta().y() // 2)
+            e.accept()
+            return
         f = 1.15 if e.angleDelta().y() > 0 else 1 / 1.15
         self.scale(f, f)
 
@@ -776,6 +781,11 @@ class SectionViewer(QDialog):
             split.setStretchFactor(1, 2)
             split.setSizes([max(600, self.width() - 470), 470])
         lay.addWidget(split, 1)
+        self.view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.sl_vex = None
+        if rebuild is not None and style is not None:             # 0.32.0: the exaggeration without leaving the window
+            lay.addLayout(self._vexag_row())
         row = QHBoxLayout()
         self._export_row = row
         for label, fn in (("Fit", self.fit), ("Export PNG", self.export_png),
@@ -783,7 +793,8 @@ class SectionViewer(QDialog):
             b = QPushButton(label)
             b.clicked.connect(fn)
             row.addWidget(b)
-        row.addWidget(QLabel("Mouse wheel = zoom, drag = pan (editing tools: middle button = pan)"))
+        row.addWidget(QLabel("Mouse wheel = zoom, Shift + wheel = scroll up / down, drag = pan "
+                             "(editing tools: middle button = pan)"))
         row.addStretch()
         if self.btn_regen is not None:
             row.addWidget(self.btn_regen)               # always visible, not in the scrolling panel
@@ -791,6 +802,119 @@ class SectionViewer(QDialog):
         self._apply_visibility()
         if self.editor is not None:
             self.editor.scene_changed()
+
+    # ---- vertical exaggeration in the window (0.32.0)
+    VEX_STEPS = 10                                  # the slider counts in tenths: 1..400 = 0.1x .. 40x
+    VEX_MAX_SLIDER = 400
+
+    def _vexag_row(self):
+        """The row under the section: slider + number + Auto.  A change rebuilds the section after a short pause
+        (the correlation is calculated again) and fits its WIDTH to the window; a taller drawing is reached with the
+        vertical scroll bar (or Shift + wheel)."""
+        row = QHBoxLayout()
+        lbl = QLabel("Vertical exaggeration (V : H)")
+        self.sl_vex = QSlider(Qt.Orientation.Horizontal)
+        self.sl_vex.setRange(1, self.VEX_MAX_SLIDER)
+        self.sl_vex.setPageStep(self.VEX_STEPS)
+        self.sl_vex.setMinimumWidth(200)
+        self.sp_vex_w = QDoubleSpinBox()
+        self.sp_vex_w.setRange(0.1, 100.0)
+        self.sp_vex_w.setDecimals(1)
+        self.sp_vex_w.setSingleStep(0.5)
+        self.sp_vex_w.setSuffix(" : 1")
+        self.btn_vex_auto = QPushButton("Auto")
+        self.btn_vex_auto.setToolTip("The exaggeration that fits the section into the window (the height of the "
+                                     "drawing is about 45 % of its width).")
+        self.lbl_vex = QLabel("")
+        self.sl_vex.setToolTip("Vertical exaggeration of the section (height : length). A tall drawing goes beyond "
+                               "the window: use the vertical scroll bar or Shift + the mouse wheel. 'Fit' shows "
+                               "the whole drawing again.")
+        for w in (lbl, self.sl_vex, self.sp_vex_w, self.btn_vex_auto, self.lbl_vex):
+            row.addWidget(w)
+        row.setStretch(1, 1)
+        self._vex_timer = QTimer(self)
+        self._vex_timer.setSingleShot(True)
+        self._vex_timer.setInterval(350)
+        self._vex_timer.timeout.connect(self._vexag_apply)
+        self.sl_vex.valueChanged.connect(self._vexag_from_slider)
+        self.sl_vex.sliderReleased.connect(self._vexag_apply)
+        self.sp_vex_w.valueChanged.connect(self._vexag_from_spin)
+        self.btn_vex_auto.clicked.connect(self._vexag_auto)
+        self._vexag_sync()
+        return row
+
+    def _vexag_effective(self):
+        g = getattr(self.scene, "geo", None) or {}
+        return (g["ky"] / g["kx"]) if g.get("kx") and g.get("ky") else 1.0
+
+    def _vexag_sync(self):
+        """The slider and the number show the exaggeration of the section that is drawn."""
+        if getattr(self, "sl_vex", None) is None:
+            return
+        eff = max(0.1, min(100.0, self._vexag_effective()))
+        for w in (self.sl_vex, self.sp_vex_w):
+            w.blockSignals(True)
+        self.sp_vex_w.setValue(round(eff, 1))
+        self.sl_vex.setValue(min(self.VEX_MAX_SLIDER, max(1, int(round(eff * self.VEX_STEPS)))))
+        for w in (self.sl_vex, self.sp_vex_w):
+            w.blockSignals(False)
+        auto = not (self.style or {}).get("vexag")
+        self.lbl_vex.setText(tr("(auto)") if auto else "")
+
+    def _vexag_from_slider(self, v):
+        self.sp_vex_w.blockSignals(True)
+        self.sp_vex_w.setValue(v / float(self.VEX_STEPS))
+        self.sp_vex_w.blockSignals(False)
+        if not self.sl_vex.isSliderDown():              # a key or the wheel: wait for the pause; a drag: the release
+            self._vex_timer.start()
+
+    def _vexag_from_spin(self, v):
+        self.sl_vex.blockSignals(True)
+        self.sl_vex.setValue(min(self.VEX_MAX_SLIDER, max(1, int(round(v * self.VEX_STEPS)))))
+        self.sl_vex.blockSignals(False)
+        self._vex_timer.start()
+
+    def _vexag_apply(self):
+        self._vex_timer.stop()
+        v = round(self.sp_vex_w.value(), 2)
+        if abs(v - self._vexag_effective()) < 0.005 and (self.style or {}).get("vexag"):
+            return                                       # nothing changed
+        self.set_vexag(v)
+
+    def _vexag_auto(self):
+        self._vex_timer.stop()
+        self.set_vexag(0.0)
+
+    def set_vexag(self, value):
+        """Draw the section with another vertical exaggeration (0 = auto); the style of the section, the panel of
+        the print scale and the controls under the view follow."""
+        self.style["vexag"] = float(value)
+        sp = self.style_panel
+        if sp is not None:
+            sp.set_values({**sp.values(), "vexag": float(value)})
+        bar = self.view.verticalScrollBar()
+        frac = (bar.value() / float(bar.maximum())) if bar.maximum() > 0 else 0.0    # the part that was looked at
+        if self.regenerate(keep_view=True, fit_width=True) is not False:
+            bar = self.view.verticalScrollBar()
+            bar.setValue(int(round(frac * bar.maximum())))
+        self._vexag_sync()
+
+    def fit_width(self):
+        """Zoom so that the whole WIDTH of the drawing is visible; a taller drawing (a large vertical exaggeration)
+        goes beyond the window and the vertical scroll bar shows the rest."""
+        r = self.scene.sceneRect()
+        if r.width() <= 0 or r.height() <= 0:
+            return
+        view = self.view
+        fw = 2 * view.frameWidth()
+        avail_w, avail_h = view.width() - fw, view.height() - fw
+        scale = avail_w / r.width()
+        if r.height() * scale > avail_h:                 # a vertical scroll bar will take its width
+            scale = (avail_w - view.verticalScrollBar().sizeHint().width()) / r.width()
+        scale = max(scale * 0.99, 1e-6)
+        view.resetTransform()
+        view.scale(scale, scale)
+        view.centerOn(QPointF(r.center().x(), r.top()))
 
     def _apply_visibility(self, *_):
         geo = getattr(self.scene, "geo", None)
@@ -891,9 +1015,10 @@ class SectionViewer(QDialog):
             self.btn_regen.setText("Regenerate section (data reloaded - draw the section again)")
         self.setWindowTitle(self.windowTitle() + " [old data]")
 
-    def regenerate(self, keep_view=False, quiet=False):
+    def regenerate(self, keep_view=False, quiet=False, fit_width=False):
         """Build the section again (faults of the panel + the edits of the editing tools).
-        keep_view: the zoom and the position are kept (used after every edit).
+        keep_view: the zoom and the position are kept (used after every edit); with fit_width the zoom is set so that
+        the whole width of the drawing is visible (a change of the vertical exaggeration, 0.32.0).
         Returns False when the section could not be built."""
         if keep_view and self.editor is not None:
             faults = self.applied_faults          # an edit does not pick up unfinished fault inputs
@@ -918,7 +1043,7 @@ class SectionViewer(QDialog):
         rect = old.sceneRect()
         self.scene = scene
         self.view.setScene(scene)
-        if keep_view:
+        if keep_view and not fit_width:
             scene.setSceneRect(rect.united(scene.sceneRect()))
             self.view.setTransform(view_tr)
             self.view.centerOn(centre)
@@ -930,6 +1055,9 @@ class SectionViewer(QDialog):
             self._update_sheet()
         if not keep_view:
             self.fit()
+        elif fit_width:
+            self.fit_width()
+        self._vexag_sync()
         if self.editor is not None:
             self.editor.scene_changed()
         return True
@@ -1591,7 +1719,6 @@ def _strat_help():
 STRAT_HELP = _strat_help()
 
 # Czech names shown in brackets in the grain-size menu of the Lithology tab
-GRAIN_CZ = {"silt": "prach", "clay": "jíl", "sand": "písek", "gravel": "štěrk"}
 
 
 def _tab_icon(index, color):
@@ -1685,6 +1812,7 @@ class BoreholeDialog(QDialog):
         found = [getattr(self, n) for n in names if hasattr(self, n)]
         found += list(getattr(self, "delims", {}).values())
         found += [w for n, w in vars(self).items() if n.startswith("set_") and isinstance(w, QComboBox)]
+        found += list(getattr(self, "grain_boxes", {}).values())      # the grain sizes follow the language
         return found
 
     def _apply_language(self):
@@ -2648,6 +2776,21 @@ class BoreholeDialog(QDialog):
         self.chk_strat.setChecked(False)
         for chk in (self.chk_corr, self.chk_merge, self.chk_dip, self.chk_trans):
             lay2.addWidget(chk)
+        # 0.32.0: the ground between the boreholes from the DEM (the raster is chosen on the 3D model tab)
+        self.chk_dem2d = QCheckBox("Ground surface from the DEM (relief raster)")
+        self.chk_dem2d.setChecked(False)
+        self.chk_dem2d.setToolTip("The ground between the boreholes follows the DEM along the section line, "
+                                  "like the 3D models: the section is moved up and down by the profile of the DEM "
+                                  "minus the straight line between the collars (zero at every borehole, the layers "
+                                  "keep their thickness under the ground). The raster is chosen in the "
+                                  "Common settings of the 3D model tab. Without it, or where the DEM has no value, "
+                                  "the ground is the straight line between the collars.")
+        self.lbl_dem2d = QLabel("")
+        self.lbl_dem2d.setWordWrap(True)
+        self.lbl_dem2d.setContentsMargins(22, 0, 0, 0)
+        self.chk_dem2d.toggled.connect(self._dem2d_label)
+        lay2.addWidget(self.chk_dem2d)
+        lay2.addWidget(self.lbl_dem2d)
         lay.addWidget(box2)
         box3 = QGroupBox("Appearance and labels")
         lay3 = QVBoxLayout(box3)
@@ -2703,6 +2846,20 @@ class BoreholeDialog(QDialog):
         cf.addRow(self.chk_edges)
         self.chk_sel = QCheckBox("Use only boreholes selected in the 'Boreholes' map layer")
         cf.addRow(self.chk_sel)
+        # 0.32.0: the DEM is a common setting - the fence model, the full model (smooth layers and blocks) and the
+        # 2D section (check box on its tab) take the ground surface from it
+        drow = QHBoxLayout()
+        self.cb_dem = QComboBox()
+        self.cb_dem.setToolTip("A raster layer of the relief. The ground surface of the fence model, of the full "
+                               "model and (with the check box on the 2D section tab) of the 2D section follows it; "
+                               "without a DEM the ground is interpolated from the borehole collars.")
+        drow.addWidget(self.cb_dem, 1)
+        bdem = QPushButton("Refresh")
+        bdem.clicked.connect(self._refresh_dem)
+        drow.addWidget(bdem)
+        cf.addRow("DEM (ground between boreholes)", drow)
+        self.cb_dem.currentIndexChanged.connect(self._dem2d_label)
+        self._refresh_dem()
         self.chk_numpy = QCheckBox("Use the optional libraries when they are available (NumPy, SciPy, ...)")
         self.chk_numpy.setChecked(True)
         self.chk_numpy.setToolTip("NumPy is part of QGIS; SciPy, shapely and trimesh are used when they are "
@@ -2749,6 +2906,7 @@ class BoreholeDialog(QDialog):
         self.sp_nslab.setRange(0.5, 200)
         self.sp_nslab.setValue(5.0)
         self.sp_nslab.setSuffix(" m")
+        self.sp_nslab.setToolTip("Spacing of the DEM samples along a panel of the fence model (DEM: Common settings).")
         fn.addRow("Terrain sampling step (with a DEM)", self.sp_nslab)
         self.sp_colw = QDoubleSpinBox()
         self.sp_colw.setRange(0, 50)
@@ -2756,14 +2914,6 @@ class BoreholeDialog(QDialog):
         self.sp_colw.setSuffix(" m")
         self.sp_colw.setSpecialValueText("off")
         fn.addRow("Borehole columns (black pillars), width", self.sp_colw)
-        drow = QHBoxLayout()
-        self.cb_dem = QComboBox()
-        drow.addWidget(self.cb_dem, 1)
-        bdem = QPushButton("Refresh")
-        bdem.clicked.connect(self._refresh_dem)
-        drow.addWidget(bdem)
-        fn.addRow("DEM (ground between boreholes)", drow)
-        self._refresh_dem()
         self.chk_fill = QCheckBox("Interpolate layers between the sections (volume model)")
         self.chk_fill.setToolTip("Calculates the layers between the 2D sections: every triangle of \n"
                                  "neighbouring boreholes is interpolated from its three sections.")
@@ -3003,7 +3153,7 @@ class BoreholeDialog(QDialog):
             chosen = (self.fw_xl.filePath() if src == "xlsx"
                       else self.fw_bh.filePath() or self.fw_ly.filePath())
             if not chosen:
-                self._msg("First choose a file.", True)     # a serious error: the warning window
+                self._msg("First choose a file.")           # only a line of the message box: no window (0.31.25)
         for key in ("bh", "ly"):
             path = self._path(key)
             if path and os.path.isfile(path):
@@ -3188,7 +3338,8 @@ class BoreholeDialog(QDialog):
             self.btns[lit] = cb
             gb = QComboBox()
             for g in logs.GRAINS:
-                gb.addItem(f"{logs.GRAIN_LABELS[g]} ({GRAIN_CZ[g]})", g)
+                gb.addItem(tr(logs.GRAIN_LABELS[g]), g)       # one language: the one of the Settings (0.31.25)
+                gb.setItemData(gb.count() - 1, logs.GRAIN_LABELS[g], EN_ROLE)
             gb.setCurrentIndex(logs.GRAINS.index(logs.guess_grain(lit)))
             self.tbl.setCellWidget(i, 2, gb)
             self.grain_boxes[lit] = gb
@@ -4064,19 +4215,20 @@ class BoreholeDialog(QDialog):
         _colors, opts, bedrock, strat = self._section_options()
         line = list(self.section_pts)
         tol = self.sp_dash.value() or self._marker_radius()
+        terr = self._terrain_for(proj, line)             # 0.32.0: the DEM along the line (None = straight ground)
 
         poly_cache = {}                                  # correlation polygons of the edit steps
         style = self._section_style()                    # kept by the section: its window may change it
 
         def build(faults, edits=None, proj=proj, opts=opts, bedrock=bedrock, strat=strat,
-                  line=line, tol=tol, poly_cache=poly_cache, style=style):
+                  line=line, tol=tol, poly_cache=poly_cache, style=style, terr=terr):
             core.take_geometry_issues()                  # forget the problems of older builds
             self._apply_style(style)
             opts = (style["vexag"],) + tuple(opts[1:])
             # colours and patterns of the Lithology tab are read again at every (re)generation
             sc = core.build_section_scene(proj, self.current_colors(), *opts, faults, bedrock, True,
                                           self.current_patterns(), off_tol=tol,
-                                          edits=edits, poly_cache=poly_cache)
+                                          edits=edits, poly_cache=poly_cache, terrain=terr)
             sc.geo["line"] = line
             self._report_geometry_issues()
             return sc
@@ -4096,6 +4248,34 @@ class BoreholeDialog(QDialog):
             return
         self._track_viewer(v)
         v.show()
+
+    def _terrain_for(self, proj, line):
+        """terrain.Terrain = the DEM of the Common settings sampled along the section line, when the check box
+        'Ground surface from the DEM' of the 2D section tab is on; None = the ground is the straight line between
+        the collars (no DEM chosen, no value of the DEM along the line, or the box is off)."""
+        if not self.chk_dem2d.isChecked():
+            return None
+        bar = self.iface.messageBar()
+        dem = self._dem_func()
+        if dem is None:
+            if not self.cb_dem.currentData():
+                bar.pushMessage("2D section",
+                                tr("The ground surface from the DEM is on, but no DEM is chosen (3D model tab, "
+                                   "Common settings) - the section has the straight ground."),
+                                level=Qgis.MessageLevel.Warning, duration=10)
+            return None
+        d0, d1, _zmax, _zmin = core._section_bounds(proj)
+        with _busy():
+            terr = terrain.make_terrain([(p.x(), p.y()) for p in line], [(p.d_top, p.z_at(0.0)) for p in proj],
+                                        dem, d0, d1)
+        if terr is None:
+            bar.pushMessage("2D section", tr("The DEM has no value along the section line - the section has the "
+                                             "straight ground."), level=Qgis.MessageLevel.Warning, duration=10)
+        elif terr.coverage < 0.5:
+            bar.pushMessage("2D section", tr(f"The DEM covers only {terr.coverage * 100:.0f} % of the section line; "
+                                             "the rest is interpolated."), level=Qgis.MessageLevel.Warning,
+                            duration=10)
+        return terr
 
     def _report_geometry_issues(self):
         """Tell the user that a geometric correction failed (core.geometry_issue)."""
@@ -4473,6 +4653,7 @@ class BoreholeDialog(QDialog):
                     f"The model will have about {est['bodies']} bodies (mesh {est['nx']} x {est['ny']}) and "
                     "may take several minutes. Continue?") != QMessageBox.StandardButton.Yes:
                 return
+        dem = self._dem_func()                                        # 0.32.0: the DEM of the Common settings
         failure = None
         cancelled = False
         with _LongTask(self, "3D full model", "Preparing the full model"):
@@ -4481,19 +4662,20 @@ class BoreholeDialog(QDialog):
                     solids, info = model3d.smooth_model(
                         bhs, self.sp_cell.value(), self.sp_dz.value(), mode, self.sp_k.value(),
                         self.sp_maxd.value(),
-                        "rectangle" if self.cb_extent.currentIndex() == 1 else "hull")
+                        "rectangle" if self.cb_extent.currentIndex() == 1 else "hull", dem=dem)
                     name, layer_group = "Full model", "3D full model"
                     # 0.31.1: the bodies are listed from the oldest unit (base) to the youngest (ground)
                     solids = strat_sequence.sort_oldest_first(solids, [L for b in bhs for L in b.layers],
                                                               self.strat_order)
-                    what = (f"Full model ({info['bodies']} smooth bodies, mesh {info['cell']:.1f} m)")
+                    what = (f"Full model ({info['bodies']} smooth bodies, mesh {info['cell']:.1f} m"
+                            + (", DEM" if dem else "") + ")")
                 else:
                     prisms, info = model3d.grid_model(bhs, self.sp_cell.value(), self.sp_dz.value(),
-                                                      mode, self.sp_k.value(), self.sp_maxd.value())
+                                                      mode, self.sp_k.value(), self.sp_maxd.value(), dem=dem)
                     solids = model3d.prisms_to_solids(prisms)
                     name, layer_group = "Grid blocks", "3D grid model"
                     what = (f"Grid model ({info['cells']} cells of {info['cell']:.1f} m, "
-                            f"{info.get('engine', 'pure Python')})")
+                            f"{info.get('engine', 'pure Python')}" + (", DEM" if dem else "") + ")")
             except core.Cancelled:
                 cancelled = True
             except Exception as e:
@@ -4796,11 +4978,28 @@ class BoreholeDialog(QDialog):
         return "ok"
 
     def _refresh_dem(self):
+        keep = self.cb_dem.currentData()                    # 0.32.0: the chosen raster stays chosen
+        self.cb_dem.blockSignals(True)
         self.cb_dem.clear()
         self.cb_dem.addItem("(none - straight line between the borehole collars)", None)
         for lyr in QgsProject.instance().mapLayers().values():
             if isinstance(lyr, QgsRasterLayer):
                 self.cb_dem.addItem(lyr.name(), lyr.id())
+        i = self.cb_dem.findData(keep) if keep else -1
+        self.cb_dem.setCurrentIndex(max(i, 0))
+        self.cb_dem.blockSignals(False)
+        self._dem2d_label()
+
+    def _dem2d_label(self, *_):
+        """The line under the check box of the 2D section: which raster it will use."""
+        lbl = getattr(self, "lbl_dem2d", None)
+        if lbl is None or not hasattr(self, "cb_dem"):
+            return
+        if self.cb_dem.currentData():
+            lbl.setText(tr("DEM: ") + self.cb_dem.currentText())
+        else:
+            lbl.setText(tr("No DEM is chosen - select the raster in the Common settings of the 3D model tab."))
+        lbl.setVisible(self.chk_dem2d.isChecked())
 
     def _dem_func(self):
         lid = self.cb_dem.currentData()

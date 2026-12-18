@@ -57,6 +57,20 @@ def drop_coincident(bhs, tol=1.0):
     return [bhs[i] for i in _unique_indices(bhs, tol)]
 
 
+def dem_ground(dem, x, y, g, zbot=None):
+    """The ground elevation at (x, y) from the DEM (0.32.0): dem(x, y), or `g` (the elevation interpolated from the
+    boreholes) where the DEM has no value (NoData may come as NaN / Inf) or where it would lie at / below the bottom
+    of the column (`zbot`: such a column would have no height)."""
+    if dem is None:
+        return g
+    v = dem(x, y)
+    if v is None or not math.isfinite(v):
+        return g
+    if zbot is not None and v <= zbot + 0.1:
+        return g
+    return float(v)
+
+
 def unit_at(layers, depth):
     for L in layers:
         if L.top <= depth < L.bottom:
@@ -209,12 +223,13 @@ class _LevelNeighbours:
 
 
 def grid_model(boreholes, cell=0.0, dz=2.0, mode="elevation", k=4, maxdist=0.0,
-               margin=0.1, max_prisms=80000):
+               margin=0.1, max_prisms=80000, dem=None):
     """Block model on a square grid.
 
     mode "elevation": layers are horizontal, "depth": layers follow the ground
     surface.  The Quaternary cover is always draped below the ground.
-    Returns (prisms, info)."""
+    dem(x, y) -> ground elevation or None (0.32.0): the ground (the top of the model) is taken from the DEM instead
+    of the interpolation of the collars; the cover follows it.  Returns (prisms, info)."""
     bhs = drop_coincident([b for b in boreholes if b.layers])     # two holes at one spot would count twice
     if len(bhs) < 2:
         raise ValueError("At least two boreholes with layers are needed.")
@@ -264,6 +279,7 @@ def grid_model(boreholes, cell=0.0, dz=2.0, mode="elevation", k=4, maxdist=0.0,
             # the same weighted base as smooth_model: with the minimum, a change of the set of the k
             # nearest boreholes made the bottom jump from column to column (stepped overhangs)
             zbot = sum(w * b.z_at(b.depth) for w, b in wts) / wsum
+            g = dem_ground(dem, cx, cy, g, zbot)                    # 0.32.0: the terrain from the DEM
             i_top = int(math.ceil(g / dz)) - 1          # the top block contains the ground surface
             i_min = int(math.floor(zbot / dz))
             seq = []
@@ -302,6 +318,8 @@ def grid_model(boreholes, cell=0.0, dz=2.0, mode="elevation", k=4, maxdist=0.0,
                             dep = qb + (dg - qt) / cd
                         else:
                             dep = (b.z - zc) / cd
+                            if dem is not None:          # a hill of the DEM above the collar: the first rock goes up
+                                dep = max(dep, qth[id(b)] if known[id(b)] else qt / cd)
                         L = unit_at(lay[id(b)], dep)
                         if L is not None and L.age != (0, 0):
                             votes[L.litho] = votes.get(L.litho, 0.0) + w
@@ -334,7 +352,8 @@ def grid_model(boreholes, cell=0.0, dz=2.0, mode="elevation", k=4, maxdist=0.0,
             if len(prisms) > max_prisms:
                 raise ValueError("The model would contain too many blocks - increase the "
                                  "cell size or the vertical step.")
-    return prisms, {"cell": cell, "cells": ncells, "nx": nx, "ny": ny, "engine": accel.engine_label()}
+    return prisms, {"cell": cell, "cells": ncells, "nx": nx, "ny": ny, "engine": accel.engine_label(),
+                    "dem": dem is not None}
 
 
 # -------------------------------------------------------------- fence model
@@ -1298,7 +1317,7 @@ def _shepard(dists, k):
 
 
 def smooth_model(boreholes, cell=0.0, dz=2.0, mode="elevation", k=4, maxdist=0.0,
-                 extent="hull", maxlen=0.0, margin=0.1, max_solids=80000):
+                 extent="hull", maxlen=0.0, margin=0.1, max_solids=80000, dem=None):
     """FULL 3D model made directly from the boreholes (no 2D sections needed) with SMOOTH layers.
 
     The layer stack of a mesh node is interpolated from the nearest boreholes with the same
@@ -1309,7 +1328,9 @@ def smooth_model(boreholes, cell=0.0, dz=2.0, mode="elevation", k=4, maxdist=0.0
     (see _join_nodes).  extent "hull": the triangles between the boreholes (Delaunay,
     triangles with a side longer than `maxlen` - 0 = 2 x maxdist or automatic - are left out);
     extent "rectangle": a rectangle around the boreholes extended by `margin`, nodes farther than
-    `maxdist` from a borehole are left out.  Returns (solids [(faces, litho)], info)."""
+    `maxdist` from a borehole are left out.  dem(x, y) -> ground elevation or None (0.32.0): the top of the model
+    is the DEM (the Quaternary cover follows it, the layers of the elevation mode stay horizontal; where the DEM
+    has no value the ground interpolated from the collars is used).  Returns (solids [(faces, litho)], info)."""
     bhs = drop_coincident([b for b in boreholes if b.layers])
     if len(bhs) < 3:
         raise ValueError("At least three boreholes with layers (at different places) are needed.")
@@ -1356,6 +1377,7 @@ def smooth_model(boreholes, cell=0.0, dz=2.0, mode="elevation", k=4, maxdist=0.0
         qt = (sum(w * qvth[id(b)] for w, b in wk) / sum(w for w, _ in wk)
               if wk else 0.0)                                       # vertical Quaternary thickness
         zbot = sum(w * b.z_at(b.depth) for w, b in wc) / ws
+        g = dem_ground(dem, x, y, g, zbot)                         # 0.32.0: the terrain from the DEM
 
         def vote(z):
             dg = max(g - z, 0.0)
@@ -1381,6 +1403,8 @@ def smooth_model(boreholes, cell=0.0, dz=2.0, mode="elevation", k=4, maxdist=0.0
                 else:
                     qb = qth[id(b)] if known[id(b)] else qt / cd
                     dep = qb + (dg - qt) / cd if mode == "depth" else (b.z - z) / cd
+                    if dem is not None and mode != "depth":      # a hill of the DEM above the collar: first rock up
+                        dep = max(dep, qb)
                     L = unit_at(lay[id(b)], dep)
                     ok = L is not None and L.age != (0, 0)
                 if ok:
@@ -1485,7 +1509,7 @@ def smooth_model(boreholes, cell=0.0, dz=2.0, mode="elevation", k=4, maxdist=0.0
                     if i + j < n - 1:
                         join(node(i + 1, j), node(i + 1, j + 1), node(i, j + 1))
     return out, {"cell": cell, "nodes": len(cache), "triangles": ntri[0], "bodies": len(out),
-                 "extent": extent}
+                 "extent": extent, "dem": dem is not None}
 
 
 def _column_runs(vote, ztop, zbot, dz, extra=()):
