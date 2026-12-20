@@ -1928,7 +1928,7 @@ def fence_polygons(LA, LB, zA, zB, xa, xb, YA, YB, curvature=0.6, roundness=0.6,
     return _no_overlap(out_main + out_wedge)
 
 
-def _quat_run(layers):
+def quat_run(layers):
     """Number of leading layers of Quaternary age (not affected by tectonics)."""
     n = 0
     for lay in layers:
@@ -2162,7 +2162,7 @@ def _no_overlap(items):
                     near = [pg for pb, pg in prior if pb.intersects(box)]
                     if near:
                         g = g.difference(near[0] if len(near) == 1 else QgsGeometry.unaryUnion(near))
-                        if g.isNull():          # an empty result is fine, a null one is an error
+                        if g is None or g.isNull():     # an empty result is fine, a null one is an error
                             failed = "difference()"
             except Exception as e:
                 failed = f"{type(e).__name__}: {e}"
@@ -2514,7 +2514,7 @@ def correlation_polygons(proj, LAY, X, Y, cw, curvature=0.6, roundness=0.6,
         ground = (max(-MAX_GROUND_SLOPE, min(MAX_GROUND_SLOPE, (pLB0[1] - pRA0[1]) / dx_g))
                   if abs(dx_g) >= 1.0 else 0.0)
         if faulted:
-            qa, qb = _quat_run(LAk), _quat_run(LBk)
+            qa, qb = quat_run(LAk), quat_run(LBk)
             if qa and qb:
                 qsec = _fence_secant_inclined(LAk[:qa], LBk[:qb], YA, YB, x_A, x_B, zA0, zB0, pe,
                                               cA, cB)
@@ -2564,7 +2564,7 @@ def correlation_polygons(proj, LAY, X, Y, cw, curvature=0.6, roundness=0.6,
                 mA = mB = 0.0
             G = None
             if qsec is not None:        # Quaternary cover continues across the fault
-                qa, qb = _quat_run(LA), _quat_run(LB)
+                qa, qb = quat_run(LA), quat_run(LB)
                 dq = (LA[qa - 1].bottom, LB[qb - 1].bottom)
                 dipsq = (qsec, blend_slopes(real_sec(k - 1), qsec),
                          blend_slopes(qsec, real_sec(k + 1))) if use_dip else None
@@ -2609,7 +2609,7 @@ def correlation_polygons(proj, LAY, X, Y, cw, curvature=0.6, roundness=0.6,
             continue
         sl, sr = real_sec(k - 1), real_sec(k + 1)
         dips = (sec, blend_slopes(sl, sec), blend_slopes(sec, sr)) if use_dip else None
-        qa, qb = _quat_run(LA), _quat_run(LB)
+        qa, qb = quat_run(LA), quat_run(LB)
         if qa and qb and qa < len(LA) and qb < len(LB):
             # Quaternary cover is a separate, continuous sequence (never terminated)
             out += map_polys(fence_polygons(LA[:qa], LB[:qb], zA, zB, xa, xb, YA, YB,
@@ -2735,15 +2735,20 @@ def section_geo(proj, vexag=0.0, curvature=0.6, roundness=0.6, merge_same=False,
             "line": None, "strat_items": [], "terrain_items": []}
 
 
-def section_ext(polys, faults, proj, length, title="3D model section", ties=None):
+def section_ext(polys, faults, proj, length, title="3D model section", ties=None, breaks=None, plane=None,
+                marks=None):
     """The `ext` argument of build_section_scene: a section cut out of the 3D model.  polys: [(ring [(d, z)],
     litho, age)], faults: the lines of model3d.fault_section_lines, proj: the projected boreholes of the corridor,
     length: length of the section line.  The bounds hold the whole cut and every borehole; the fault lines are
     cut to the elevations of the model (a fault plane goes on below it).  ties (0.29.1): the crossings of the other
     sections of the batch, [{"d": station on this section, "name": name of the crossing section, "d_other": its
-    station}] - drawn as vertical marks (tie-lines)."""
+    station}] - drawn as vertical marks (tie-lines).  0.32.1: breaks = the kinks of a broken line (model3d.
+    section_breaks) - drawn as dashed vertical lines; plane = the frame of an inclined section plane (model3d.
+    plane_frame) or None; marks = where the boreholes pierce an inclined plane (model3d.borehole_plane_hits)."""
     zs = [z for ring, _l, _a in polys for _d, z in ring]
     ds = [0.0, float(length)]
+    for m in marks or []:
+        zs.append(m["z"])
     for p in proj:
         ds += [p.d_top, p.d_bot]
         zs += [p.z_at(0.0), p.z_at(p.bh.depth)]
@@ -2764,7 +2769,8 @@ def section_ext(polys, faults, proj, length, title="3D model section", ties=None
             pts = [(da + (db - da) * t0, za + (zb - za) * t0), (da + (db - da) * t1, za + (zb - za) * t1)]
         lines.append(dict(fl, pts=pts))
     return {"polys": list(polys), "faults": lines, "title": title, "ties": list(ties or []),
-            "bounds": (min(ds), max(ds), zmax, zmin), "correlate": False}
+            "bounds": (min(ds), max(ds), zmax, zmin), "correlate": False,
+            "breaks": list(breaks or []), "plane": plane, "marks": list(marks or [])}
 
 
 def edit_fault_line(fl, dip=None, shift=0.0, name=None):
@@ -2944,12 +2950,16 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
                         curvature=0.6, roundness=0.6, merge_same=False,
                         use_dip=True, transitions=True, faults=None, bedrock_dip=0.0,
                         strat_lines=True, patterns=None, off_tol=OFF_LINE_TOL,
-                        edits=None, poly_cache=None, ext=None, terrain=None):
+                        edits=None, poly_cache=None, ext=None, terrain=None, breaks=None):
     """Return a QGraphicsScene with the cross section. vexag<=0 -> auto.
 
     terrain (terrain.Terrain, 0.32.0) = the DEM sampled along the section line: the ground between the boreholes
     follows the relief (the section between the boreholes is moved up and down by the DEM profile minus the chord
     through the collars, zero at every borehole); not used with `ext` (the polygons of the 3D model).
+
+    breaks (0.32.1) = the kinks of a broken section line [{"d", "az_before", "az_after", "turn"}] (model3d.
+    section_breaks): a dashed vertical line with the label K1, K2 ... at each of them; with `ext` they come from
+    ext["breaks"].  ext["marks"] = the boreholes that pierce an inclined plane (a marker with the name).
 
     ext (see section_ext) = a section cut out of the 3D model in the 3D viewer (0.29.0): its polygons and fault
     lines replace the correlation of the boreholes (the boreholes of the corridor are still drawn as columns,
@@ -3155,6 +3165,36 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
             tie_items.append(text(lbl, xt, Y(zmax) - 64 + 13 * (n_t % 2), 8, "c", True, QColor(120, 0, 140),
                                   move={"prio": 7, "shift": "both", "dir": -1, "anchor": (xt, Y(zmax) - 12)}))
 
+    # kinks of a broken section line (0.32.1): a dashed vertical line with the azimuths of the pieces
+    break_items = []
+    brks = breaks if breaks is not None else (ext.get("breaks") if ext is not None else None)
+    if brks:
+        k_col = QColor(0, 105, 140)
+        k_pen = QPen(k_col, 1.5)
+        k_pen.setDashPattern([2.0, 3.0])
+        for n_k, bk in enumerate(brks, start=1):
+            xk = X(bk["d"])
+            ln = scene.addLine(xk, Y(zmax) - 12, xk, Y(zmin) + 4, k_pen)
+            ln.setZValue(4.4)
+            break_items.append(ln)
+            lbl = f"\u2220 K{n_k}"
+            if SECTION_STYLE["label_level"] == "full":
+                lbl += f"  {bk['az_before']:.0f}\u00b0\u2192{bk['az_after']:.0f}\u00b0"
+            break_items.append(text(lbl, xk, Y(zmax) - 38 - 13 * (n_k % 2), 8, "c", True, k_col,
+                                    move={"prio": 7, "shift": "both", "dir": -1, "anchor": (xk, Y(zmax) - 12)}))
+
+    # the boreholes that pierce an inclined section plane (0.32.1): a marker at the point where they cross it
+    hit_items = []
+    if ext is not None:
+        for hit in ext.get("marks", []):
+            xh, yh = X(hit["d"]), Y(hit["z"])
+            dot = scene.addEllipse(xh - 3.5, yh - 3.5, 7.0, 7.0, QPen(QColor(0, 0, 0), 1.2),
+                                   QBrush(QColor(255, 255, 255)))
+            dot.setZValue(6)
+            hit_items.append(dot)
+            hit_items.append(text(hit["name"], xh, yh - 20, 8, "c", True, QColor(0, 0, 0),
+                                  move={"prio": 5, "shift": "both", "dir": -1, "anchor": (xh, yh - 4)}))
+
     # boreholes (vertical or inclined)
     col_geoms = {}
     for p in proj:
@@ -3351,8 +3391,16 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
     if h_scale:
         scale_txt = (f", scale {_sl.format_scale(h_scale)} (vertical "
                      f"{_sl.format_scale(_sl.vscale_from_vexag(h_scale, ky / kx))})")
-    text(f"{ext['title'] if ext is not None else 'Geological cross section'} - {len(proj)} boreholes, "
-         f"length {span:.1f} m, V:H = {ky / kx:.1f}:1{scale_txt}" + (", terrain: DEM" if terr is not None else ""),
+    fr_plane = ext.get("plane") if ext is not None else None
+    n_bh = len(ext.get("marks", [])) if fr_plane else len(proj)
+    plane_txt = ""
+    if fr_plane:                          # an inclined plane: the dip, the direction and the V:H of the true shape
+        plane_txt = (f", inclined plane {fr_plane['dip']:.0f}\u00b0 towards {fr_plane['dip_direction']:.0f}\u00b0 "
+                     f"(true shape at V:H = {1.0 / math.sin(math.radians(fr_plane['dip'])):.1f}:1)")
+    kink_txt = f", {len(brks)} kink{'s' if len(brks) != 1 else ''}" if brks else ""
+    text(f"{ext['title'] if ext is not None else 'Geological cross section'} - {n_bh} boreholes, "
+         f"length {span:.1f} m, V:H = {ky / kx:.1f}:1{scale_txt}{plane_txt}{kink_txt}"
+         + (", terrain: DEM" if terr is not None else ""),
          ax, Y(zmax) - 82, 11, "l", True)
 
     # names of the geological units inside the polygons + collision-free placing of the labels
@@ -3365,6 +3413,7 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
                  "zmax": zmax, "line": None,
                  "strat_items": strat_items, "terrain_items": terrain_items,
                  "hatch_items": hatch_items, "tie_items": tie_items, "unit_items": unit_items,
+                 "break_items": break_items, "hit_items": hit_items,
                  "h_scale": h_scale, "legend": list(used), "span": span, "zr": zr, "terr": terr,
                  # for the editing tools
                  "meta": meta, "links": links, "link_items": link_items,
