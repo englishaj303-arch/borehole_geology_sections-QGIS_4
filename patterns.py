@@ -293,11 +293,17 @@ def clear_cache():
     _icons.clear()
 
 
+_ICONS_MAX = 256
+
+
 def icon(code, size=(64, 48)):
     """Small icon of a pattern on white for menus (None for an unknown code); cached."""
-    if (code, size) not in _icons:
-        _icons[(code, size)] = _make_icon(code, size)
-    return _icons[(code, size)]
+    key = (code, size)
+    if key not in _icons:
+        if len(_icons) >= _ICONS_MAX:               # 0.32.2: the cache does not grow without a limit
+            _icons.pop(next(iter(_icons)))
+        _icons[key] = _make_icon(code, size)
+    return _icons[key]
 
 
 def _make_icon(code, size):

@@ -2052,6 +2052,14 @@ def _ring_edges(ring):
     return [(ring[k], ring[(k + 1) % n]) for k in range(n)]
 
 
+def _bridge_pairs(outer, hole):
+    """The heap of the candidate bridges (squared length, index in outer, index in hole): the nearest pair first."""
+    pairs = [((outer[a][0] - hole[b][0]) ** 2 + (outer[a][1] - hole[b][1]) ** 2, a, b)
+             for a in range(len(outer)) for b in range(len(hole))]
+    heapq.heapify(pairs)
+    return pairs
+
+
 def _bridge_holes(rings):
     """One closed outline of a polygon with holes: every hole is joined to the outer ring by
     a zero-width bridge between two vertices (the hole stays open when filled).
@@ -2084,6 +2092,9 @@ def _bridge_holes(rings):
     def inside_polygon(pt):
         return sum(1 for r in orig if len(r) >= 3 and point_in_polygon(pt, r)) % 2 == 1
 
+    # 0.32.6: a hole that is practically a line or a point (a sliver left by a difference of the polygons) has no area
+    # to show and no bridge can be tested on it: it is left out (the fill would not show it anyway)
+    holes = [h for h in holes if abs(_ring_area(h)) > 1e-9 * scale * scale]
     todo = list(holes)
     stalled = 0
     while todo:
@@ -2093,9 +2104,7 @@ def _bridge_holes(rings):
         edges = _ring_edges(outer)
         # the candidate pairs as a heap: the nearest pair first (the same order as a full sort), but only as
         # many pairs are taken out as are needed until a visible one is found
-        pairs = [((outer[a][0] - hole[b][0]) ** 2 + (outer[a][1] - hole[b][1]) ** 2, a, b)
-                 for a in range(len(outer)) for b in range(len(hole))]
-        heapq.heapify(pairs)
+        pairs = _bridge_pairs(outer, hole)
         nearest_pair = pairs[0]
         best = None
         while pairs:
@@ -2116,6 +2125,18 @@ def _bridge_holes(rings):
             todo.append(todo.pop(0))
             stalled += 1
             continue
+        if best is None:
+            # 0.32.6: second try - a bridge of zero width that crosses no edge of the outline, of the hole or of the
+            # other holes always lies in the polygon (the hole is inside it), so the midpoint test of the first
+            # try is not needed; it only failed for a bridge on the boundary (a hole touching the outline) and for
+            # slivers, where the even-odd test of a point on an edge is not decisive
+            pairs = _bridge_pairs(outer, hole)
+            while pairs and best is None:
+                _d, i, j = heapq.heappop(pairs)
+                p, q = outer[i], hole[j]
+                if any(_segments_conflict(p, q, u, v, eps) for u, v in edges + own + others):
+                    continue
+                best = (i, j)
         todo.pop(0)
         stalled = 0
         if best is None:
@@ -2123,6 +2144,8 @@ def _bridge_holes(rings):
                            "a connection lying inside the polygon (invalid or degenerate "
                            "geometry); the nearest vertices were used and the fill of that "
                            "polygon may show an artefact")
+            log_warning(f"2D section: the hole has {len(hole)} vertices, the outline {len(outer)}, the extent "
+                        f"{scale:g}, the area of the hole {abs(_ring_area(hole)):g}")
             _d, i, j = nearest_pair
         else:
             i, j = best
@@ -3067,7 +3090,8 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
         if poly_cache is not None:
             # the polygons are in scene units: another scale / exaggeration / extent (0.29.2: changed in the
             # window of the section) must not bring back the polygons of the old one
-            ckey = (tuple(sorted((k, tuple(sorted(v.items()))) for k, v in (faults or {}).items())),
+            ckey = (tuple(sorted((str(k), tuple(sorted((str(i), x) for i, x in v.items()))) for k, v in
+                                 (faults or {}).items())),
                     edits.corr_signature() if edits is not None else None,
                     round(kx, 9), round(ky, 9), round(d0, 6), round(zmax, 6),
                     (curvature, roundness, bool(use_dip), bool(transitions), bedrock_dip, bool(merge_same)))

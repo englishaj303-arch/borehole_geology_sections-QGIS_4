@@ -119,7 +119,8 @@ class _BridgeHandler(http.server.BaseHTTPRequestHandler):
 
     def _cors(self):
         """Only the origin that passed _checks() (a file: page has the origin 'null') - never '*'."""
-        self.send_header("Access-Control-Allow-Origin", self.headers.get("Origin") or "null")
+        origin = (self.headers.get("Origin") or "null").replace("\r", "").replace("\n", "")     # no header injection
+        self.send_header("Access-Control-Allow-Origin", origin)
         self.send_header("Vary", "Origin")
 
     def _reply(self, code, obj=None):

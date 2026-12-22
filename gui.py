@@ -10,7 +10,7 @@ from qgis.PyQt.QtWidgets import (
     QTableWidgetItem, QHeaderView, QDoubleSpinBox, QGraphicsView, QFileDialog,
     QSplitter, QSpinBox, QScrollArea, QFrame, QAbstractItemView, QListWidget, QListWidgetItem,
     QApplication, QInputDialog, QLineEdit, QListView, QProgressDialog,
-    QGraphicsRectItem, QGraphicsSimpleTextItem, QColorDialog, QSlider,
+    QGraphicsRectItem, QGraphicsSimpleTextItem, QColorDialog, QSlider, QToolButton, QSizePolicy,
 )
 from qgis.core import (
     Qgis, QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsCsException, QgsGeometry,
@@ -32,7 +32,8 @@ import stat
 import time
 from dataclasses import replace
 
-from . import (accel, config, core, deps, export3d, i18n, logs, meshcheck, model3d, patterns, quality, section_labels,
+from . import (accel, config, core, deps, export3d, i18n, intrusions, logs, meshcheck, model3d, patterns, quality,
+               section_labels,
                settings, strat_sequence, terrain, utils, xlsx, viewer3d, viewer3d_window)
 from .i18n import tr
 from .qt_i18n import EN_ROLE, MessageBox as QMessageBox, english_text, find_english, retranslate
@@ -719,6 +720,9 @@ class SectionViewer(QDialog):
         self.section_name = section_name or title
         self._strat0 = strat0
         self.chk_v_strat = None
+        self.sl_vex = None
+        self._side_boxes = []
+        self._side_wrap = None
         if editable:
             side = QWidget()
             sl = QVBoxLayout(side)
@@ -736,20 +740,33 @@ class SectionViewer(QDialog):
                 self.chk_v_ties = QCheckBox("Show the crossings with the other sections (tie-lines)")
                 self.chk_v_ties.setChecked(True)
                 self.chk_v_ties.toggled.connect(self._apply_visibility)
-            sl.addWidget(self.chk_v_strat)
-            sl.addWidget(self.chk_v_ground)
-            sl.addWidget(self.chk_v_hatch)
-            if self.chk_v_ties is not None:
-                sl.addWidget(self.chk_v_ties)
+            self.chk_v_breaks = None
+            if (getattr(scene, "geo", None) or {}).get("break_items"):        # a broken line (0.32.1)
+                self.chk_v_breaks = QCheckBox("Show the kinks of the section line (K1, K2 ...)")
+                self.chk_v_breaks.setChecked(True)
+                self.chk_v_breaks.toggled.connect(self._apply_visibility)
+            # 0.32.4: every group of the settings is a fold-away box, closed at the start; only "Display" is open
+            box_disp = _collapsible("Display")
+            dl = QVBoxLayout(box_disp)
+            for chk in (self.chk_v_strat, self.chk_v_ground, self.chk_v_hatch, self.chk_v_ties, self.chk_v_breaks):
+                if chk is not None:
+                    dl.addWidget(chk)
+            sl.addWidget(box_disp)
+            self._side_boxes = [box_disp]
+            if rebuild is not None and style is not None:     # the vertical exaggeration (0.32.0, moved here 0.32.4)
+                box_vex = self._vexag_box()
+                sl.addWidget(box_vex)
+                self._side_boxes.append(box_vex)
             self.editor = SectionEditor(self, proj)
             self.view.editor = self.editor
-            sl.addWidget(self.editor)
+            self._side_boxes.append(self._boxed(sl, self.editor, "Edit section (geologist's corrections)"))
             if from_3d and ext is not None:
                 self.ext_panel = ExtFaultPanel(ext)
-                sl.addWidget(self.ext_panel)
+                self._side_boxes.append(
+                    self._boxed(sl, self.ext_panel, "Section from the 3D model: polygons and faults"))
             if len(proj) > 1:
                 self.panel = FaultPanel(proj)
-                sl.addWidget(self.panel)
+                self._side_boxes.append(self._boxed(sl, self.panel, "Faults"))
                 if from_3d:                           # between boreholes only when the polygons come from them
                     self.panel.setEnabled(self.ext_panel is not None and self.ext_panel.polygons_from_boreholes())
                     if self.ext_panel is not None:
@@ -757,7 +774,7 @@ class SectionViewer(QDialog):
                             lambda *_: self.panel.setEnabled(self.ext_panel.polygons_from_boreholes()))
             if style is not None:
                 self.style_panel = SectionStylePanel(style, self.section_name)
-                sl.addWidget(self.style_panel)
+                self._side_boxes.append(self._boxed(sl, self.style_panel, "Print scale, labels and legend"))
                 self.style_panel.btn_save.clicked.connect(self.save_section_settings)
                 self.style_panel.btn_restore.clicked.connect(self.restore_section_settings)
                 self.style_panel.btn_delete.clicked.connect(self.delete_section_settings)
@@ -774,18 +791,40 @@ class SectionViewer(QDialog):
             scroll.setWidgetResizable(True)
             scroll.setFrameShape(QFrame.Shape.NoFrame)
             scroll.setWidget(side)
+            for box in self._side_boxes[1:]:                # after the content is in: fold (only Display stays open)
+                _fold(box)
+            # the whole side part: a handle on its edge (like the side menu of mapy.com) + the heading Settings + boxes
+            wrap = QWidget()
+            wl = QHBoxLayout(wrap)
+            wl.setContentsMargins(0, 0, 0, 0)
+            wl.setSpacing(0)
+            self.btn_side = QToolButton()
+            self.btn_side.setText("\u203a")
+            self.btn_side.setAutoRaise(True)
+            self.btn_side.setFixedWidth(18)
+            self.btn_side.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
+            self.btn_side.setToolTip("Hide the settings to the edge of the window / show them again")
+            self.btn_side.clicked.connect(self._toggle_side)
+            self._side_content = QWidget()
+            cl = QVBoxLayout(self._side_content)
+            cl.setContentsMargins(0, 0, 0, 0)
+            head = QLabel("Settings")
+            head.setStyleSheet("font-size: 15px; font-weight: bold; padding: 2px 4px;")
+            cl.addWidget(head)
+            cl.addWidget(scroll, 1)
+            wl.addWidget(self.btn_side)
+            wl.addWidget(self._side_content, 1)
+            self._side_wrap = wrap
             scroll.setMinimumWidth(430)
-            split.addWidget(scroll)
+            split.addWidget(wrap)
             split.setChildrenCollapsible(False)
             split.setStretchFactor(0, 3)
             split.setStretchFactor(1, 2)
-            split.setSizes([max(600, self.width() - 470), 470])
+            split.setSizes([max(600, self.width() - 490), 490])
+            self._side_width = 490
         lay.addWidget(split, 1)
         self.view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self.sl_vex = None
-        if rebuild is not None and style is not None:             # 0.32.0: the exaggeration without leaving the window
-            lay.addLayout(self._vexag_row())
         row = QHBoxLayout()
         self._export_row = row
         for label, fn in (("Fit", self.fit), ("Export PNG", self.export_png),
@@ -803,86 +842,159 @@ class SectionViewer(QDialog):
         if self.editor is not None:
             self.editor.scene_changed()
 
-    # ---- vertical exaggeration in the window (0.32.0)
+    def _boxed(self, layout, panel, title):
+        """The panel (a group box with its own title) inside a fold-away box; returns the box."""
+        box = _collapsible(title)
+        bl = QVBoxLayout(box)
+        panel.setTitle("")
+        panel.setFlat(True)
+        bl.addWidget(panel)
+        layout.addWidget(box)
+        return box
+
+    def _toggle_side(self):
+        """Hide the settings to the edge (only the handle stays) or show them again."""
+        wrap, content, split = self._side_wrap, self._side_content, self.split
+        total = sum(split.sizes())
+        if content.isVisible():
+            self._side_width = max(wrap.width(), 300)
+            content.hide()
+            w = self.btn_side.width()
+            wrap.setMinimumWidth(w)
+            wrap.setMaximumWidth(w)
+            split.setSizes([total - w, w])
+            self.btn_side.setText("\u2039")
+        else:
+            content.show()
+            wrap.setMinimumWidth(430 + self.btn_side.width())
+            wrap.setMaximumWidth(16777215)
+            split.setSizes([max(300, total - self._side_width), self._side_width])
+            self.btn_side.setText("\u203a")
+        QTimer.singleShot(0, self.fit_width)
+
+    # ---- vertical exaggeration in the settings (0.32.4: the height and the length separately, as N : 1 to reality)
     VEX_STEPS = 10                                  # the slider counts in tenths: 1..400 = 0.1x .. 40x
     VEX_MAX_SLIDER = 400
+    VEX_MAX = 100.0
 
-    def _vexag_row(self):
-        """The row under the section: slider + number + Auto.  A change rebuilds the section after a short pause
-        (the correlation is calculated again) and fits its WIDTH to the window; a taller drawing is reached with the
-        vertical scroll bar (or Shift + wheel)."""
-        row = QHBoxLayout()
-        lbl = QLabel("Vertical exaggeration (V : H)")
+    def _vexag_box(self):
+        """The fold-away box "Scale and vertical exaggeration": the stretch of the HEIGHT and of the LENGTH of the
+        profile against reality (1 : 1 = true scale, 2 : 1 = twice as large) and their ratio V : H, which is what
+        the section is drawn with.  A change rebuilds the section after a short pause (the correlation is
+        calculated again) and fits its WIDTH to the window; a taller drawing is reached with the vertical scroll
+        bar (or Shift + wheel)."""
+        box = _collapsible("Scale and vertical exaggeration")
+        lay = QVBoxLayout(box)
+        form = QFormLayout()
+        self.sp_vex_h = QDoubleSpinBox()
+        self.sp_vex_l = QDoubleSpinBox()
+        for sp, tip in ((self.sp_vex_h, "How many times the HEIGHT of the profile is enlarged against reality "
+                                        "(2 : 1 = twice as high as it is)."),
+                        (self.sp_vex_l, "How many times the LENGTH of the profile is enlarged against reality "
+                                        "(0.5 : 1 = the profile is drawn half as long as it is).")):
+            sp.setRange(0.1, self.VEX_MAX)
+            sp.setDecimals(2)
+            sp.setSingleStep(0.5)
+            sp.setSuffix(" : 1")
+            sp.setToolTip(tip)
+        self._vex_h, self._vex_l = 1.0, 1.0
+        form.addRow("Height (against reality)", self.sp_vex_h)
+        form.addRow("Length (against reality)", self.sp_vex_l)
+        lay.addLayout(form)
         self.sl_vex = QSlider(Qt.Orientation.Horizontal)
         self.sl_vex.setRange(1, self.VEX_MAX_SLIDER)
         self.sl_vex.setPageStep(self.VEX_STEPS)
-        self.sl_vex.setMinimumWidth(200)
-        self.sp_vex_w = QDoubleSpinBox()
-        self.sp_vex_w.setRange(0.1, 100.0)
-        self.sp_vex_w.setDecimals(1)
-        self.sp_vex_w.setSingleStep(0.5)
-        self.sp_vex_w.setSuffix(" : 1")
+        self.sl_vex.setToolTip("Vertical exaggeration V : H = height / length. A tall drawing goes beyond the window: "
+                               "use the vertical scroll bar or Shift + the mouse wheel. 'Fit' shows the whole "
+                               "drawing again.")
+        lay.addWidget(self.sl_vex)
+        self.lbl_vex = QLabel("")
+        self.lbl_vex.setWordWrap(True)
+        lay.addWidget(self.lbl_vex)
         self.btn_vex_auto = QPushButton("Auto")
         self.btn_vex_auto.setToolTip("The exaggeration that fits the section into the window (the height of the "
-                                     "drawing is about 45 % of its width).")
-        self.lbl_vex = QLabel("")
-        self.sl_vex.setToolTip("Vertical exaggeration of the section (height : length). A tall drawing goes beyond "
-                               "the window: use the vertical scroll bar or Shift + the mouse wheel. 'Fit' shows "
-                               "the whole drawing again.")
-        for w in (lbl, self.sl_vex, self.sp_vex_w, self.btn_vex_auto, self.lbl_vex):
-            row.addWidget(w)
-        row.setStretch(1, 1)
+                                     "drawing is about 45 % of its width); the length is 1 : 1.")
+        lay.addWidget(self.btn_vex_auto)
         self._vex_timer = QTimer(self)
         self._vex_timer.setSingleShot(True)
         self._vex_timer.setInterval(350)
         self._vex_timer.timeout.connect(self._vexag_apply)
         self.sl_vex.valueChanged.connect(self._vexag_from_slider)
         self.sl_vex.sliderReleased.connect(self._vexag_apply)
-        self.sp_vex_w.valueChanged.connect(self._vexag_from_spin)
+        self.sp_vex_h.valueChanged.connect(self._vexag_from_spin)
+        self.sp_vex_l.valueChanged.connect(self._vexag_from_spin)
         self.btn_vex_auto.clicked.connect(self._vexag_auto)
         self._vexag_sync()
-        return row
+        return box
+
+    @staticmethod
+    def _vex_text(h, length, ratio, auto):
+        """The sentence under the controls: the ratio of the exaggeration and what it means against reality."""
+        txt = (tr("Result: V : H = ") + f"{ratio:.2f} : 1" + tr(" (height ") + f"{h:g} : 1"
+               + tr(", length ") + f"{length:g} : 1)")
+        return txt + (tr(" - automatic") if auto else "")
 
     def _vexag_effective(self):
         g = getattr(self.scene, "geo", None) or {}
         return (g["ky"] / g["kx"]) if g.get("kx") and g.get("ky") else 1.0
 
     def _vexag_sync(self):
-        """The slider and the number show the exaggeration of the section that is drawn."""
+        """The controls show the exaggeration of the section that is drawn: the length keeps its value (1 : 1 for
+        the automatic one) and the height follows, so that height / length = V : H."""
         if getattr(self, "sl_vex", None) is None:
             return
-        eff = max(0.1, min(100.0, self._vexag_effective()))
-        for w in (self.sl_vex, self.sp_vex_w):
-            w.blockSignals(True)
-        self.sp_vex_w.setValue(round(eff, 1))
-        self.sl_vex.setValue(min(self.VEX_MAX_SLIDER, max(1, int(round(eff * self.VEX_STEPS)))))
-        for w in (self.sl_vex, self.sp_vex_w):
-            w.blockSignals(False)
         auto = not (self.style or {}).get("vexag")
-        self.lbl_vex.setText(tr("(auto)") if auto else "")
+        eff = max(0.1, min(self.VEX_MAX, self._vexag_effective()))
+        length = 1.0 if auto else self._vex_l
+        h = eff * length
+        if h > self.VEX_MAX:                                # the pair must stay in the range of the boxes
+            length, h = self.VEX_MAX / eff, self.VEX_MAX
+        if h < 0.1:
+            length, h = 0.1 / eff, 0.1
+        self._vex_h, self._vex_l = round(h, 2), round(length, 2)
+        widgets = (self.sl_vex, self.sp_vex_h, self.sp_vex_l)
+        for w in widgets:
+            w.blockSignals(True)
+        self.sp_vex_h.setValue(self._vex_h)
+        self.sp_vex_l.setValue(self._vex_l)
+        self.sl_vex.setValue(min(self.VEX_MAX_SLIDER, max(1, int(round(eff * self.VEX_STEPS)))))
+        for w in widgets:
+            w.blockSignals(False)
+        self.lbl_vex.setText(self._vex_text(self._vex_h, self._vex_l, eff, auto))
+
+    def _vexag_ratio(self):
+        return self.sp_vex_h.value() / max(self.sp_vex_l.value(), 1e-9)
 
     def _vexag_from_slider(self, v):
-        self.sp_vex_w.blockSignals(True)
-        self.sp_vex_w.setValue(v / float(self.VEX_STEPS))
-        self.sp_vex_w.blockSignals(False)
+        """The slider sets V : H; the length stays, the height follows."""
+        ratio = v / float(self.VEX_STEPS)
+        h = min(self.VEX_MAX, max(0.1, ratio * self.sp_vex_l.value()))
+        self.sp_vex_h.blockSignals(True)
+        self.sp_vex_h.setValue(h)
+        self.sp_vex_h.blockSignals(False)
+        self.lbl_vex.setText(self._vex_text(self.sp_vex_h.value(), self.sp_vex_l.value(), self._vexag_ratio(), False))
         if not self.sl_vex.isSliderDown():              # a key or the wheel: wait for the pause; a drag: the release
             self._vex_timer.start()
 
-    def _vexag_from_spin(self, v):
+    def _vexag_from_spin(self, _v):
+        ratio = self._vexag_ratio()
         self.sl_vex.blockSignals(True)
-        self.sl_vex.setValue(min(self.VEX_MAX_SLIDER, max(1, int(round(v * self.VEX_STEPS)))))
+        self.sl_vex.setValue(min(self.VEX_MAX_SLIDER, max(1, int(round(ratio * self.VEX_STEPS)))))
         self.sl_vex.blockSignals(False)
+        self.lbl_vex.setText(self._vex_text(self.sp_vex_h.value(), self.sp_vex_l.value(), ratio, False))
         self._vex_timer.start()
 
     def _vexag_apply(self):
         self._vex_timer.stop()
-        v = round(self.sp_vex_w.value(), 2)
+        v = round(self._vexag_ratio(), 2)
+        self._vex_h, self._vex_l = self.sp_vex_h.value(), self.sp_vex_l.value()
         if abs(v - self._vexag_effective()) < 0.005 and (self.style or {}).get("vexag"):
             return                                       # nothing changed
         self.set_vexag(v)
 
     def _vexag_auto(self):
         self._vex_timer.stop()
+        self._vex_l = 1.0
         self.set_vexag(0.0)
 
     def set_vexag(self, value):
@@ -933,6 +1045,9 @@ class SectionViewer(QDialog):
         if getattr(self, "chk_v_ties", None) is not None:
             for it in geo.get("tie_items", []):
                 it.setVisible(self.chk_v_ties.isChecked())
+        if getattr(self, "chk_v_breaks", None) is not None:
+            for it in geo.get("break_items", []):
+                it.setVisible(self.chk_v_breaks.isChecked())
 
     # ---- settings of this section kept in the QGIS project (0.29.2)
     def _section_settings(self):
@@ -1783,6 +1898,8 @@ class BoreholeDialog(QDialog):
         self.bh_layer_id = None
         QgsProject.instance().cleared.connect(self._project_cleared)
         QgsProject.instance().layerWillBeRemoved.connect(self._layer_will_be_removed)
+        QgsProject.instance().layersAdded.connect(self._layers_changed)       # 0.32.5: the DEM list stays current
+        QgsProject.instance().layersRemoved.connect(self._layers_changed)
         self.viewers = []
         self.scene3d, self.scene3d_colors, self.scene3d_bhs = {}, {}, {}   # models of the own 3D viewer
         self.export_models, self.export_colors = {}, {}      # the models for the export (either viewer)
@@ -1802,8 +1919,6 @@ class BoreholeDialog(QDialog):
         tabs.addTab(_scrolled(self._tab_settings()), "Settings")
         self._set_tab_icons()
         self._apply_language()
-        # the roll boxes of the Data tab are opened / folded while the window is built: no hint then (0.31.22)
-        QTimer.singleShot(0, lambda: setattr(self, "_ui_ready", True))
 
     # ---- language and the remembered settings (the Settings tab)
     def _translatable_combos(self):
@@ -2193,14 +2308,14 @@ class BoreholeDialog(QDialog):
         src_csv, src_xlsx = self._source_boxes()
         self.lbl_src = QLabel("Source in use:")        # only a heading of the roll boxes (0.31.14)
         self.lbl_src.setStyleSheet("font-weight: bold;")
-        lay.addWidget(crs_box)
-        lay.addWidget(self.lbl_src)
-        lay.addWidget(src_csv)
-        lay.addWidget(src_xlsx)
         self.chk_proj = QCheckBox("Set the QGIS project coordinate system to that of the input file "
                                   "(when the boreholes are added to the map)")
         self.chk_proj.setChecked(True)
-        lay.addWidget(self.chk_proj)
+        lay.addWidget(crs_box)
+        lay.addWidget(self.chk_proj)            # 0.32.2: right under the coordinate system of the input
+        lay.addWidget(self.lbl_src)
+        lay.addWidget(src_csv)
+        lay.addWidget(src_xlsx)
         self._loaded_sig = None            # input settings of the loaded data
         self._stale_warned = False
         self.cb_crs.currentIndexChanged.connect(self._crs_changed)
@@ -2980,6 +3095,7 @@ class BoreholeDialog(QDialog):
         _fold(ga)                          # both lists start folded (see _accordion)
         _fold(gn)
 
+        lay.addWidget(self._intrusion_box())
         lay.addWidget(self._lithology_visibility_box())
         lay.addWidget(self._export_box())
         lay.addWidget(QLabel("QGIS layers: open them with View > New 3D Map View "
@@ -2988,6 +3104,139 @@ class BoreholeDialog(QDialog):
         return w
 
     # ---- visibility of lithologies in the 3D models
+    # ---- intrusive bodies: dikes, sills, plugs (0.32.3)
+    def _intrusion_box(self):
+        box = QGroupBox("Intrusions (dikes, sills, plugs)")
+        v = QVBoxLayout(box)
+        hint = QLabel("Bodies of intrusive rocks added to the 3D model as closed solids (they overlap the layers: "
+                      "hide a layer or use the section plane in the viewer to see them; 2D sections cut from the 3D "
+                      "model contain them). Dike: an inclined plate dipping to the right of its strike, X, Y is the "
+                      "centre of its top edge. Sill: a horizontal plate. Plug: a column that may widen or narrow "
+                      "with depth.")
+        hint.setWordWrap(True)
+        v.addWidget(hint)
+        form = QFormLayout()
+        self.cb_ikind = QComboBox()
+        for code, text in (("dike", "Dike (vein)"), ("sill", "Sill (bedded intrusion)"), ("plug", "Plug (stock)")):
+            self.cb_ikind.addItem(text, code)
+        self.cb_ilit = QComboBox()
+        self.cb_ilit.setEditable(True)
+        self.cb_ilit.setToolTip("Lithology (the name and the colour come from the Lithology tab; "
+                                "a new name gets a red colour).")
+        form.addRow("Kind", self.cb_ikind)
+        form.addRow("Lithology", self.cb_ilit)
+        self._ispin = {}
+        specs = (("x", "X", 0, -1e9, 1e9, 2, " m"), ("y", "Y", 0, -1e9, 1e9, 2, " m"),
+                 ("z_top", "Top elevation", 0, -1e5, 1e5, 2, " m"),
+                 ("z_bottom", "Bottom elevation", -50, -1e5, 1e5, 2, " m"),
+                 ("azimuth", "Azimuth of the strike / length", 0, 0, 360, 1, " °"), ("dip", "Dip", 90, 1, 90, 1, " °"),
+                 ("thickness", "Thickness", 2, 0.01, 1e5, 2, " m"), ("length", "Length", 100, 0.01, 1e5, 2, " m"),
+                 ("width", "Width", 50, 0.01, 1e5, 2, " m"), ("radius", "Radius (top)", 20, 0.01, 1e5, 2, " m"),
+                 ("radius_bottom", "Radius at the bottom (0 = the same)", 0, 0, 1e5, 2, " m"))
+        self._irows = {}
+        for key, label, val, lo, hi, dec, suf in specs:
+            sp = QDoubleSpinBox()
+            sp.setDecimals(dec)
+            sp.setRange(lo, hi)
+            sp.setValue(val)
+            sp.setSuffix(suf)
+            self._ispin[key] = sp
+            lab = QLabel(label)
+            form.addRow(lab, sp)
+            self._irows[key] = (lab, sp)
+        v.addLayout(form)
+        row = QHBoxLayout()
+        b_c = QPushButton("Centre of the boreholes")
+        b_c.setToolTip("Fills X, Y and the top elevation from the loaded boreholes.")
+        b_c.clicked.connect(self._intr_centre)
+        b_add = QPushButton("Add to the list")
+        b_add.clicked.connect(self._intr_add)
+        b_rm = QPushButton("Remove selected")
+        b_rm.clicked.connect(self._intr_remove)
+        for b in (b_c, b_add, b_rm):
+            row.addWidget(b)
+        v.addLayout(row)
+        self.lst_intr = QListWidget()
+        self.lst_intr.setMaximumHeight(110)
+        v.addWidget(self.lst_intr)
+        b_go = QPushButton("Create the intrusions in the viewer")
+        b_go.setToolTip("Replaces the group 'Intrusions' of the viewer by the bodies of the list "
+                        "(an empty list removes it).")
+        b_go.clicked.connect(self.create_intrusions)
+        v.addWidget(b_go)
+        self._intrusions = []
+        self.cb_ikind.currentIndexChanged.connect(self._intr_kind)
+        self._intr_kind()
+        return box
+
+    def _intr_kind(self, *_):
+        show = {"dike": ("x", "y", "z_top", "z_bottom", "azimuth", "dip", "thickness", "length"),
+                "sill": ("x", "y", "z_top", "azimuth", "thickness", "length", "width"),
+                "plug": ("x", "y", "z_top", "z_bottom", "radius", "radius_bottom")}[self.cb_ikind.currentData()]
+        for key, (lab, sp) in self._irows.items():
+            lab.setVisible(key in show)
+            sp.setVisible(key in show)
+
+    def _intr_centre(self):
+        if not self.boreholes:
+            self._msg(tr("Load the data first."))
+            return
+        n = len(self.boreholes)
+        self._ispin["x"].setValue(sum(b.x for b in self.boreholes) / n)
+        self._ispin["y"].setValue(sum(b.y for b in self.boreholes) / n)
+        self._ispin["z_top"].setValue(max(b.z for b in self.boreholes))
+
+    def _intr_lithos(self):
+        names = list(getattr(self, "btns", {}))
+        have = {self.cb_ilit.itemText(i) for i in range(self.cb_ilit.count())}
+        for n in names:
+            if n not in have:
+                self.cb_ilit.addItem(n)
+
+    def _intr_add(self):
+        self._intr_lithos()
+        kind = self.cb_ikind.currentData()
+        raw = {"kind": kind, "litho": self.cb_ilit.currentText()}
+        raw.update({k: sp.value() for k, sp in self._ispin.items()})
+        if raw["radius_bottom"] <= 0:
+            raw["radius_bottom"] = None
+        try:
+            it = intrusions.parse(raw)
+        except ValueError as e:
+            QMessageBox.warning(self, "Intrusions", str(e))
+            return
+        self._intrusions.append(it)
+        self.lst_intr.addItem(intrusions.describe(it))
+
+    def _intr_remove(self):
+        for item in self.lst_intr.selectedItems():
+            row = self.lst_intr.row(item)
+            self.lst_intr.takeItem(row)
+            del self._intrusions[row]
+
+    def create_intrusions(self):
+        """The group 'Intrusions' of the viewer = the bodies of the list (the layers are not touched)."""
+        if not self._intrusions:
+            if self.scene3d.pop(intrusions.GROUP, None) is not None:
+                self._msg(tr("The group Intrusions was removed from the viewer."))
+                if self.cb_out.currentIndex() == 0 and self.scene3d:
+                    self.open_web_viewer()
+            else:
+                self._msg(tr("The list of intrusions is empty."))
+            return
+        try:
+            solids = intrusions.solids(self._intrusions)
+        except ValueError as e:
+            QMessageBox.warning(self, "Intrusions", str(e))
+            return
+        known = self.current_colors()
+        colors = {}
+        for it in self._intrusions:
+            colors[it["litho"]] = known.get(it["litho"]) or QColor("#b03030")
+        bhs = list(self.scene3d_bhs.values()) or list(self.boreholes)
+        what = f"{len(solids)} intrusive bod{'y' if len(solids) == 1 else 'ies'}"
+        self._finish_model({intrusions.GROUP: solids}, colors, "3D intrusions", solids, None, bhs, what)
+
     def _lithology_visibility_box(self):
         box = QGroupBox("Lithologies in the 3D models (tick = shown)")
         self.box_lit = box
@@ -3149,11 +3398,6 @@ class BoreholeDialog(QDialog):
         if collapsed:
             return
         self._src = src
-        if getattr(self, "_ui_ready", False) and not getattr(self, "_quiet_hint", False):
-            chosen = (self.fw_xl.filePath() if src == "xlsx"
-                      else self.fw_bh.filePath() or self.fw_ly.filePath())
-            if not chosen:
-                self._msg("First choose a file.")           # only a line of the message box: no window (0.31.25)
         for key in ("bh", "ly"):
             path = self._path(key)
             if path and os.path.isfile(path):
@@ -3167,12 +3411,8 @@ class BoreholeDialog(QDialog):
     def _show_source(self, src):
         box = self.xl_box if src == "xlsx" else self.csv_box
         self._src = src
-        self._quiet_hint = True                      # opened by the program (loading settings): no hint
-        try:
-            if hasattr(box, "setCollapsed"):
-                box.setCollapsed(False)
-        finally:
-            self._quiet_hint = False
+        if hasattr(box, "setCollapsed"):
+            box.setCollapsed(False)
 
     def _fill_workbook(self, path):
         """The sheets of the workbook into both drop-downs (the first one for the boreholes, the second for the
@@ -4216,19 +4456,20 @@ class BoreholeDialog(QDialog):
         line = list(self.section_pts)
         tol = self.sp_dash.value() or self._marker_radius()
         terr = self._terrain_for(proj, line)             # 0.32.0: the DEM along the line (None = straight ground)
+        kinks = (model3d.section_breaks([(p.x(), p.y()) for p in line]) if len(line) > 2 else None) or None   # 0.32.1
 
         poly_cache = {}                                  # correlation polygons of the edit steps
         style = self._section_style()                    # kept by the section: its window may change it
 
         def build(faults, edits=None, proj=proj, opts=opts, bedrock=bedrock, strat=strat,
-                  line=line, tol=tol, poly_cache=poly_cache, style=style, terr=terr):
+                  line=line, tol=tol, poly_cache=poly_cache, style=style, terr=terr, kinks=kinks):
             core.take_geometry_issues()                  # forget the problems of older builds
             self._apply_style(style)
             opts = (style["vexag"],) + tuple(opts[1:])
             # colours and patterns of the Lithology tab are read again at every (re)generation
             sc = core.build_section_scene(proj, self.current_colors(), *opts, faults, bedrock, True,
                                           self.current_patterns(), off_tol=tol,
-                                          edits=edits, poly_cache=poly_cache, terrain=terr)
+                                          edits=edits, poly_cache=poly_cache, terrain=terr, breaks=kinks)
             sc.geo["line"] = line
             self._report_geometry_issues()
             return sc
@@ -4256,21 +4497,24 @@ class BoreholeDialog(QDialog):
         if not self.chk_dem2d.isChecked():
             return None
         bar = self.iface.messageBar()
+        self._refresh_dem()                                  # 0.32.5: a raster added meanwhile is offered
         dem = self._dem_func()
         if dem is None:
             if not self.cb_dem.currentData():
+                # not an error: without a DEM the ground simply follows the collars (information only)
                 bar.pushMessage("2D section",
-                                tr("The ground surface from the DEM is on, but no DEM is chosen (3D model tab, "
-                                   "Common settings) - the section has the straight ground."),
-                                level=Qgis.MessageLevel.Warning, duration=10)
+                                tr("No DEM is chosen (3D model tab, Common settings) - the ground surface of the "
+                                   "section was made from the elevations of the borehole collars."),
+                                level=Qgis.MessageLevel.Info, duration=6)
             return None
         d0, d1, _zmax, _zmin = core._section_bounds(proj)
         with _busy():
             terr = terrain.make_terrain([(p.x(), p.y()) for p in line], [(p.d_top, p.z_at(0.0)) for p in proj],
                                         dem, d0, d1)
         if terr is None:
-            bar.pushMessage("2D section", tr("The DEM has no value along the section line - the section has the "
-                                             "straight ground."), level=Qgis.MessageLevel.Warning, duration=10)
+            bar.pushMessage("2D section", tr("The DEM has no value along the section line - the ground surface of "
+                                             "the section was made from the elevations of the borehole "
+                                             "collars."), level=Qgis.MessageLevel.Warning, duration=10)
         elif terr.coverage < 0.5:
             bar.pushMessage("2D section", tr(f"The DEM covers only {terr.coverage * 100:.0f} % of the section line; "
                                              "the rest is interpolated."), level=Qgis.MessageLevel.Warning,
@@ -4317,15 +4561,19 @@ class BoreholeDialog(QDialog):
             for g in req["source"] or []:
                 if g not in models:
                     raise ValueError(f'The model "{g}" is not available in this session.')
-            cut = model3d.section_polygons(models, req["line"], req["source"], req["hidden"], progress=False)
+            cut = model3d.section_cut(models, req, progress=False)
             cut["polys"] = model3d.smooth_polys(cut["polys"])
             bhs = list(self.scene3d_bhs.values()) or self.boreholes
-            proj = core.project_boreholes([QgsPointXY(x, y) for x, y in req["line"]], bhs, req["buffer"],
-                                          self.sp_gap.value())
-            rows = [{"name": p.bh.name, "d": p.dist,
-                     "layers": [(p.bh.z_at(L.top), p.bh.z_at(L.bottom), L.litho)
-                                for L in core.clean_layers(p.bh.layers)]} for p in proj]
-            holder["result"] = viewer3d.preview_payload(cut, rows)
+            if cut.get("plane"):              # inclined plane: boreholes are marks
+                marks = model3d.borehole_plane_hits(bhs, cut["plane"], req["buffer"])
+                holder["result"] = viewer3d.preview_payload(cut, [], marks)
+            else:
+                proj = core.project_boreholes([QgsPointXY(x, y) for x, y in req["line"]], bhs, req["buffer"],
+                                              self.sp_gap.value())
+                rows = [{"name": p.bh.name, "d": p.dist,
+                         "layers": [(p.bh.z_at(L.top), p.bh.z_at(L.bottom), L.litho)
+                                    for L in core.clean_layers(p.bh.layers)]} for p in proj]
+                holder["result"] = viewer3d.preview_payload(cut, rows)
         except Exception as e:                  # the viewer shows the text; the slot must not raise
             holder["result"] = {"error": f"{type(e).__name__}: {e}"}
         finally:
@@ -4361,12 +4609,19 @@ class BoreholeDialog(QDialog):
         colors = dict(self.current_colors())
         for lit, hx in req["colors"].items():                # the colours of the 3D viewer
             colors[lit] = QColor(hx)
-        cut = model3d.section_polygons(models, line, req["source"], req["hidden"], index=index)
+        cut = model3d.section_cut(models, req, index=index)
         cut["polys"] = model3d.smooth_polys(cut["polys"])
-        faults = model3d.fault_section_lines(req["faults"], line) if req["include_faults"] else []
-        proj = core.project_boreholes(pts, bhs, req["buffer"], self.sp_gap.value())
-        core.apply_cross_dip(proj, self.cb_xdip.currentData(), self.sp_xdip.value())
-        ext = core.section_ext(cut["polys"], faults, proj, cut["length"], req["name"], ties)
+        plane = cut.get("plane")                 # 0.32.1: an inclined plane (a straight line, no faults, no columns)
+        marks = []
+        if plane:
+            faults, proj = [], []
+            marks = model3d.borehole_plane_hits(bhs, plane, req["buffer"])
+        else:
+            faults = model3d.fault_section_lines(req["faults"], line) if req["include_faults"] else []
+            proj = core.project_boreholes(pts, bhs, req["buffer"], self.sp_gap.value())
+            core.apply_cross_dip(proj, self.cb_xdip.currentData(), self.sp_xdip.value())
+        ext = core.section_ext(cut["polys"], faults, proj, cut["length"], req["name"], ties,
+                               breaks=cut.get("breaks"), plane=plane, marks=marks)
         if cut["open"]:
             core.log_warning(f"Section {req['name']}: {cut['open']} cut outline(s) of the 3D model were not "
                              "closed (an open mesh) and were closed by a straight line")
@@ -4374,6 +4629,8 @@ class BoreholeDialog(QDialog):
         style = self._section_style()
         if req["vertical_scale"] and req["vertical_scale"] >= 0.5:      # the vertical scale of the viewer
             style["vexag"] = req["vertical_scale"]
+        elif plane:                                                     # the true shape of the inclined plane
+            style["vexag"] = round(1.0 / math.sin(math.radians(plane["dip"])), 2)
         tol = self.sp_dash.value() or self._marker_radius()
         poly_cache = {}
 
@@ -4428,8 +4685,13 @@ class BoreholeDialog(QDialog):
         if checked is None:
             return
         models.update(checked)
-        crossings = (model3d.section_crossings([s["line"] for s in sections])
-                     if batch["ties"] and len(sections) > 1 else None)
+        crossings = None
+        vertical = [i for i, s in enumerate(sections) if not s.get("plane")]     # an inclined plane has no tie-lines
+        if batch["ties"] and len(vertical) > 1:
+            found = model3d.section_crossings([sections[i]["line"] for i in vertical])
+            crossings = [[] for _ in sections]
+            for k, i in enumerate(vertical):
+                crossings[i] = [dict(c, other=vertical[c["other"]]) for c in found[k]]
         jobs, failures, cancelled = [], [], False
         index = model3d.SolidIndex(models) if len(sections) > 1 else None       # vertices prepared once (0.29.3)
         core.take_geometry_issues()
@@ -4977,6 +5239,12 @@ class BoreholeDialog(QDialog):
             return "failed"
         return "ok"
 
+    def _layers_changed(self, *_):
+        """A layer was added to / removed from the project: the list of the rasters follows (0.32.5; before, a DEM
+        added after the window had been opened was missing until the button Refresh was pressed)."""
+        if hasattr(self, "cb_dem"):
+            self._refresh_dem()
+
     def _refresh_dem(self):
         keep = self.cb_dem.currentData()                    # 0.32.0: the chosen raster stays chosen
         self.cb_dem.blockSignals(True)
@@ -5141,6 +5409,9 @@ class BoreholeDialog(QDialog):
         with contextlib.suppress(TypeError, RuntimeError):      # already disconnected / deleted
             QgsProject.instance().cleared.disconnect(self._project_cleared)
             QgsProject.instance().layerWillBeRemoved.disconnect(self._layer_will_be_removed)
+        with contextlib.suppress(TypeError, RuntimeError):
+            QgsProject.instance().layersAdded.disconnect(self._layers_changed)
+            QgsProject.instance().layersRemoved.disconnect(self._layers_changed)
         with contextlib.suppress(TypeError, RuntimeError):      # already disconnected / deleted
             self.tool.aborted.disconnect(self._to_front)
         for v in list(self.viewers):

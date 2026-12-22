@@ -92,7 +92,9 @@ def get(key):
             try:
                 mod = importlib.import_module(key)
             except (ImportError, OSError, RuntimeError, ValueError, AttributeError):
-                mod = None                     # installed but broken: pure Python, no complaint
+                mod = None                     # installed but broken: pure Python; one line in the log (0.32.2)
+                if _STATE["log"]:
+                    _STATE["log"](f"{LIBS[key][0]} is installed but cannot be imported; the plugin uses its own code.")
         _STATE["mods"][key] = mod
     return _STATE["mods"].get(key)
 
@@ -104,6 +106,33 @@ def note_fallback(where, exc, lib="numpy"):
     if log:
         log(f"{LIBS.get(lib, (lib,))[0]} accelerator switched off after an error in {where} "
             f"({type(exc).__name__}: {exc}); the calculation goes on in pure Python.")
+
+
+def qgis_3d():
+    """The classes of the QGIS 3D module in ONE place (0.32.3): (QgsPolygon3DSymbol, QgsVectorLayer3DRenderer,
+    QgsPhongMaterialSettings) or None when this QGIS does not have them.  The module qgis._3d is private and
+    differs between the QGIS builds (QGIS 4 / Qt 6 bindings), so every access goes through here: the classes
+    are looked up in qgis._3d and then in qgis.core (where some builds keep the material settings), and a
+    missing piece gives None (the caller reports it) instead of an ImportError somewhere in the model code."""
+    if "_3d" in _STATE:
+        return _STATE["_3d"]
+    found = None
+    try:
+        mod3d = importlib.import_module("qgis._3d")
+        core_mod = importlib.import_module("qgis.core")
+        parts = []
+        for cls in ("QgsPolygon3DSymbol", "QgsVectorLayer3DRenderer", "QgsPhongMaterialSettings"):
+            obj = getattr(mod3d, cls, None) or getattr(core_mod, cls, None)
+            if obj is None:
+                raise ImportError(f"{cls} not found in qgis._3d or qgis.core")
+            parts.append(obj)
+        found = tuple(parts)
+    except (ImportError, OSError, RuntimeError, AttributeError) as e:
+        if _STATE["log"]:
+            _STATE["log"](f"QGIS 3D classes are not available ({type(e).__name__}: {e}); "
+                          "the 3D layers cannot be styled.")
+    _STATE["_3d"] = found
+    return found
 
 
 def mode(key):

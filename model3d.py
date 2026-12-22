@@ -18,7 +18,7 @@ import math
 
 from qgis.PyQt.QtGui import QColor
 
-from . import accel, core
+from . import accel, core, deps
 
 accel.set_logger(core.log_warning)
 
@@ -240,7 +240,7 @@ def grid_model(boreholes, cell=0.0, dz=2.0, mode="elevation", k=4, maxdist=0.0,
     # boreholes without any stratigraphy do not say how thick the cover is
     known = {id(b): any(L.age is not None for L in lay[id(b)]) for b in bhs}
     for b in bhs:
-        n = core._quat_run(lay[id(b)])
+        n = core.quat_run(lay[id(b)])
         md_q = lay[id(b)][n - 1].bottom if n else 0.0
         qth[id(b)] = md_q
         qvth[id(b)] = md_q * cos_dip[id(b)]
@@ -508,12 +508,11 @@ def fence_solids(geo, locate, width=4.0, step=5.0, shift=None):
 def _style_layer(layer, color, edges=False):
     """Single-colour 3D style for PolygonZ faces (no extrusion); returns None or an error text."""
     try:
-        from qgis._3d import QgsPolygon3DSymbol, QgsVectorLayer3DRenderer
         from qgis.core import Qgis
-        try:
-            from qgis._3d import QgsPhongMaterialSettings
-        except ImportError:         # older / alternative bindings
-            from qgis.core import QgsPhongMaterialSettings
+        classes = deps.qgis_3d()                        # the only place that imports qgis._3d (0.32.3)
+        if classes is None:
+            return "the 3D classes of this QGIS are not available (qgis._3d)"
+        QgsPolygon3DSymbol, QgsVectorLayer3DRenderer, QgsPhongMaterialSettings = classes
         sym = QgsPolygon3DSymbol()
         sym.setAltitudeClamping(Qgis.AltitudeClamping.Absolute)
         sym.setExtrusionHeight(0.0)
@@ -650,7 +649,7 @@ def build_layers(solids, colors, group_name, edges=False, registry=None, volume=
     try:
         add(solids or [], " - panels" if volume else "")
         add(volume or [], " - volume")
-    except BaseException:                  # cancelled or failed: discard what has been made so far
+    except BaseException:                  # Cancelled is a BaseException: discard what was made
         QgsProject.instance().removeMapLayers(made)
         for lit in list((registry or {})):
             registry[lit] = [lid for lid in registry[lit] if lid not in made]
@@ -1339,7 +1338,7 @@ def smooth_model(boreholes, cell=0.0, dz=2.0, mode="elevation", k=4, maxdist=0.0
     qth, qvth = {}, {}
     known = {id(b): any(L.age is not None for L in lay[id(b)]) for b in bhs}
     for b in bhs:
-        n = core._quat_run(lay[id(b)])
+        n = core.quat_run(lay[id(b)])
         qth[id(b)] = lay[id(b)][n - 1].bottom if n else 0.0
         qvth[id(b)] = qth[id(b)] * cos_dip[id(b)]
     pts = [(b.x, b.y) for b in bhs]
@@ -1691,6 +1690,181 @@ def apparent_dip(dip, dip_direction, azimuth):
         return 90.0                                     # a vertical plane is vertical in every section that cuts it
     t = math.tan(math.radians(dip)) * abs(math.cos(math.radians(dip_direction - azimuth)))
     return math.degrees(math.atan(t))
+
+
+BREAK_MIN_TURN = 1.0            # degrees: a smaller turn of a broken section line is not marked as a kink
+
+
+def section_breaks(pts, min_turn=BREAK_MIN_TURN):
+    """The kinks of a broken section line (0.32.1): [{"d": station of the kink along the line, "x", "y", "az_before",
+    "az_after": compass azimuths of the pieces, "turn": degrees, + = to the right (clockwise)}].  A straight line
+    (or a turn smaller than `min_turn`) has none.  The 2D section marks them with a dashed vertical line."""
+    segs = section_segments(pts)
+    out = []
+    for a, b in zip(segs, segs[1:]):
+        az_a = math.degrees(math.atan2(a[2], a[3])) % 360.0
+        az_b = math.degrees(math.atan2(b[2], b[3])) % 360.0
+        turn = (az_b - az_a + 180.0) % 360.0 - 180.0
+        if abs(turn) >= min_turn:
+            out.append({"d": b[4], "x": b[0], "y": b[1], "az_before": az_a, "az_after": az_b, "turn": turn})
+    return out
+
+
+def plane_frame(line, dip, side=1, z_ref=0.0):
+    """The frame of an INCLINED section plane (0.32.1).  The plane contains the section line (a straight line of two
+    points) taken at the elevation `z_ref` and dips by `dip` degrees (1 - 90; 90 = the vertical plane of the usual
+    section) towards the left (side = 1) or the right (side = -1) of the direction A -> B.  Returns {"origin": A at
+    z_ref, "e": horizontal unit vector along the line, "t": unit vector down the dip IN the plane, "m": unit normal
+    (pointing up for a dipping plane), "length", "dip", "side", "z_ref", "azimuth": of A -> B, "dip_direction"}.
+    A point of the plane has the section coordinates u = (p - origin) . e (along the line) and its elevation z;
+    the true shape of the plane is the same picture at the vertical exaggeration 1 / sin(dip)."""
+    segs = section_segments(line)
+    if len(segs) != 1:
+        raise ValueError("An inclined section plane needs a straight line (two points).")
+    x0, y0, ux, uy, _s, length = segs[0]
+    dip = float(dip)
+    if not math.isfinite(dip) or not 1.0 <= dip <= 90.0:
+        raise ValueError("The dip of the section plane must be between 1 and 90 degrees.")
+    sd, cd = math.sin(math.radians(dip)), math.cos(math.radians(dip))
+    sg = -1.0 if side < 0 else 1.0
+    hx, hy = -uy * sg, ux * sg                              # horizontal unit vector in the direction of the dip
+    return {"origin": (x0, y0, float(z_ref)), "e": (ux, uy, 0.0), "t": (hx * cd, hy * cd, -sd),
+            "m": (-uy * sd, ux * sd, sg * cd), "length": length, "dip": dip, "side": sg, "z_ref": float(z_ref),
+            "azimuth": math.degrees(math.atan2(ux, uy)) % 360.0,
+            "dip_direction": math.degrees(math.atan2(hx, hy)) % 360.0}
+
+
+def _plane_dist(p, fr):
+    ox, oy, oz = fr["origin"]
+    mx, my, mz = fr["m"]
+    return (p[0] - ox) * mx + (p[1] - oy) * my + (p[2] - oz) * mz
+
+
+def _slice_solid_plane(faces, fr):
+    """Cut one closed solid with the inclined plane `fr` (plane_frame): the segments [((u, z1), (u, z2))] of the cut,
+    u = the station along the line, z = the elevation.  The same rules as _slice_solid (a vertex on the plane
+    counts as the positive side; an edge is cut from the same end for both its faces)."""
+    ox, oy, _oz = fr["origin"]
+    ex, ey, _ez = fr["e"]
+    out = []
+    for ring in faces:
+        m = len(ring)
+        if m < 3:
+            continue
+        dist = [_plane_dist(p, fr) for p in ring]
+        side = [d >= 0.0 for d in dist]
+        cuts = []
+        for i in range(m):
+            j = (i + 1) % m
+            if side[i] != side[j]:
+                x, y, z = _edge_cut(ring[i], ring[j], dist[i], dist[j])
+                cuts.append(((x - ox) * ex + (y - oy) * ey, z))
+        if len(cuts) < 2:
+            continue
+        cuts.sort()
+        for k in range(0, len(cuts) - 1, 2):
+            if cuts[k] != cuts[k + 1]:
+                out.append((cuts[k], cuts[k + 1]))
+    return out
+
+
+def _plane_touches(faces, fr):
+    """False when every vertex of the solid is on the same side of the plane (the cheap test before slicing)."""
+    first = None
+    for ring in faces:
+        for p in ring:
+            s = _plane_dist(p, fr) >= 0.0
+            if first is None:
+                first = s
+            elif s != first:
+                return True
+    return False
+
+
+def models_zmax(models, source=None):
+    """The highest vertex of the (chosen) models, or 0 when they are empty (the default elevation of the line of an
+    inclined section)."""
+    wanted = None if source in (None, "") else ([source] if isinstance(source, str) else list(source))
+    top = None
+    for g, solids in models.items():
+        if wanted is not None and g not in wanted:
+            continue
+        for faces, _lit in solids:
+            for ring in faces:
+                for p in ring:
+                    if top is None or p[2] > top:
+                        top = p[2]
+    return 0.0 if top is None else top
+
+
+def section_polygons_inclined(models, line, plane, source=None, hidden=(), progress=True):
+    """Cut the closed solids with an INCLINED plane (0.32.1; section_polygons does the vertical ones).  plane:
+    {"dip": 1 - 90, "side": 1 | -1, "z_ref": elevation of the line or None = the top of the models}.  Returns the
+    result of section_polygons plus "plane" (the frame, plane_frame); the rings are in (u, z): u = distance along the
+    line, z = the real elevation of the point of the plane."""
+    wanted = None if source in (None, "") else ([source] if isinstance(source, str) else list(source))
+    names = [g for g in models if wanted is None or g in wanted]
+    if not names:
+        raise ValueError("The chosen model is not available - create it first.")
+    z_ref = plane.get("z_ref")
+    fr = plane_frame(line, plane["dip"], plane.get("side", 1), models_zmax(models, source) if z_ref is None else z_ref)
+    skip = set(hidden or ())
+    polys, crossed, open_n = [], 0, 0
+    work = [(g, faces, lit) for g in names for faces, lit in models[g] if lit not in skip]
+    for n, (_g, faces, lit) in enumerate(work):
+        if progress and n % 200 == 0:
+            core.progress(n, len(work), "2D section - cutting the 3D model")
+        if not _plane_touches(faces, fr):
+            continue
+        cut = _slice_solid_plane(faces, fr)
+        if not cut:
+            continue
+        loops, bad = _chain_loops(cut)
+        open_n += bad
+        hit = False
+        for ring in _loops_to_polygons(loops):
+            ring = _clip_strip(ring, 0.0, fr["length"])
+            if len(ring) >= 3:
+                polys.append((ring, lit, None))
+                hit = True
+        crossed += 1 if hit else 0
+    return {"polys": polys, "length": fr["length"], "open": open_n, "solids": crossed, "plane": fr}
+
+
+def borehole_plane_hits(boreholes, fr, margin=0.0):
+    """Where the boreholes pierce the inclined plane `fr` (plane_frame): [{"name", "d": station along the line, "z":
+    elevation, "md": depth along the hole}] sorted by the station.  Holes whose point lies further than `margin`
+    metres beyond the ends of the line are left out; a hole that does not cross the plane has no hit."""
+    out = []
+    for b in boreholes:
+        if not b.depth or b.depth <= 0:
+            continue
+        a, c = b.point_at(0.0), b.point_at(b.depth)
+        da, dc = _plane_dist(a, fr), _plane_dist(c, fr)
+        if (da >= 0.0) == (dc >= 0.0):
+            continue
+        t = da / (da - dc)
+        q = tuple(a[i] + t * (c[i] - a[i]) for i in range(3))
+        u = (q[0] - fr["origin"][0]) * fr["e"][0] + (q[1] - fr["origin"][1]) * fr["e"][1]
+        if u < -margin or u > fr["length"] + margin:
+            continue
+        out.append({"name": b.name, "d": u, "z": q[2], "md": t * b.depth})
+    out.sort(key=lambda h: (h["d"], h["name"]))
+    return out
+
+
+def section_cut(models, req, index=None, progress=True):
+    """Cut the models with the plane of a section definition (viewer3d.validate_section_request): the vertical
+    plane(s) of the line, or - when req["plane"] is set - the inclined plane.  The result of section_polygons plus
+    "breaks" (section_breaks: the kinks of a broken line) and, for an inclined plane, "plane" (the frame)."""
+    plane = req.get("plane")
+    if plane:
+        cut = section_polygons_inclined(models, req["line"], plane, req.get("source"), req.get("hidden", ()), progress)
+        cut["breaks"] = []
+        return cut
+    cut = section_polygons(models, req["line"], req.get("source"), req.get("hidden", ()), progress, index)
+    cut["breaks"] = section_breaks(req["line"])
+    return cut
 
 
 def _edge_cut(a, b, da, db):

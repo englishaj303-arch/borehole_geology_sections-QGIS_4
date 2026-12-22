@@ -381,7 +381,7 @@ class _Prepared:
 def _overlap(a, b, tol):
     """(vertices of a deeper inside b than OVERLAP_MIN, the largest such depth) - a vertex on the common surface
     of two touching solids is not an overlap."""
-    if not b.tris:
+    if not b.tris or b.box is None:
         return 0, 0.0
     count, depth = 0, 0.0
     pts = list(a.coords) + [a.centroid]

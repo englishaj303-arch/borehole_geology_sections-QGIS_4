@@ -17,12 +17,14 @@ This module needs no QGIS classes, so the geometry can be tested on its own.
 import bisect
 import contextlib
 import copy
+import hashlib
 import json
 import math
 import os
 import shutil
 import stat
 import tempfile
+import time
 from dataclasses import dataclass, field
 
 GAP = 0.75          # scene units: two polygon edges closer than this are one contact
@@ -65,7 +67,6 @@ AUTOSAVE_DAYS = 30
 
 def autosave_key(items):
     """A short key of one section: items = [(borehole name, station along the line)] -> 24 hex characters."""
-    import hashlib
     text = "|".join(f"{n}:{d:.1f}" for n, d in items)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:24]
 
@@ -92,11 +93,10 @@ def autosave_write(folder, key, text):
     os.makedirs(folder, mode=0o700, exist_ok=True)
     _check_private_folder(folder)
     write_text_atomic(autosave_path(folder, key), text)
-    import time
     limit = time.time() - AUTOSAVE_DAYS * 86400
     for name in os.listdir(folder):
         full = os.path.join(folder, name)
-        if name.startswith("edits_") and name.endswith(".json"):
+        if name.startswith("edits_") and name.endswith(".json") and not os.path.islink(full):
             with contextlib.suppress(OSError):
                 if os.path.getmtime(full) < limit:
                     os.remove(full)

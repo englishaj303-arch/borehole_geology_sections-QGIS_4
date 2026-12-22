@@ -240,7 +240,11 @@ canvas.picking{cursor:crosshair}
     <fieldset class="closed"><legend>Section plane (cut)</legend>
       <div class="row"><label for="cax">Cut along</label>
         <select id="cax"><option value="-1">Off</option><option value="0">X (east - west)</option>
-        <option value="1">Y (north - south)</option><option value="2">Z (horizontal)</option></select></div>
+        <option value="1">Y (north - south)</option><option value="2">Z (horizontal)</option><option value="3">Inclined plane (dip and direction)</option></select></div>
+      <div id="cincr" style="display:none">
+        <div class="row"><label for="caz" title="Compass azimuth the plane dips towards (0 = N, 90 = E)">Dip direction</label><input id="caz" type="number" min="0" max="360" step="1" value="90"><span class="val">&deg;</span></div>
+        <div class="row"><label for="cdip" title="Dip of the plane: 90 = vertical, 1 = almost horizontal">Dip</label><input id="cdip" type="number" min="1" max="90" step="1" value="45"><span class="val">&deg;</span></div>
+      </div>
       <div class="row"><label for="cpos">Position</label><input id="cpos" type="range" min="0" max="1000" value="500"><span class="val" id="cposv"></span></div>
       <label class="chk"><input type="checkbox" id="cflip"> Keep the other side</label>
     </fieldset>
@@ -249,6 +253,7 @@ canvas.picking{cursor:crosshair}
       <div class="row"><label for="sname">Name</label><input id="sname" type="text" maxlength="80" value="Section A-B"></div>
       <div class="row"><label for="smode">Line by</label>
         <select id="smode"><option value="pick">Clicks in the scene</option><option value="bh">Two boreholes</option>
+        <option value="bhs">Boreholes in a row (broken line)</option>
         <option value="num">Centre, azimuth, length</option><option value="cut">Current section plane (cut)</option></select></div>
       <div id="spick">
         <div class="btns"><button id="spa" title="Click the start A of the line on the model surface">Pick A</button><button id="spb" title="Click the end B of the line on the model surface">Pick B</button><button id="spadd" title="Click one more point: the line gets a bend">Add point</button><button id="sprm" title="Remove the last point of the line">Remove last</button></div>
@@ -259,12 +264,24 @@ canvas.picking{cursor:crosshair}
         <div class="row"><label for="sba">Borehole A</label><select id="sba"></select></div>
         <div class="row"><label for="sbb">Borehole B</label><select id="sbb"></select></div>
       </div>
+      <div id="sbhs" style="display:none">
+        <div class="row"><label for="sbsel">Borehole</label><select id="sbsel"></select></div>
+        <div class="btns"><button id="sbadd" title="Append the borehole to the end of the line">Add to the line</button><button id="sbrm" title="Remove the last borehole of the line">Remove last</button><button id="sbclr" title="Start again">Clear</button></div>
+        <div class="hint" id="sblist"></div>
+      </div>
       <div id="snum" style="display:none">
         <div class="row"><label for="scx">Centre X, Y</label><input id="scx" class="sxy" type="number" step="any"><input id="scy" class="sxy" type="number" step="any"></div>
         <div class="row"><label for="saz" title="Compass azimuth of the line from A to B (0 = N, 90 = E)">Azimuth</label><input id="saz" type="number" min="0" max="360" step="1"><span class="val">&deg;</span></div>
         <div class="row"><label for="sle">Length</label><input id="sle" type="number" min="1" step="any"><span class="val">m</span></div>
       </div>
       <div id="scut" class="hint" style="display:none">The line follows the Section plane (cut) above: X (east - west) gives a line running south to north, Y (north - south) a line running west to east, across the whole model. Move the position slider to move the section.</div>
+      <div class="row"><label for="spl" title="A vertical section, or a plane inclined by a chosen dip (to check the bedding); an inclined plane needs a straight line of two points">Plane</label>
+        <select id="spl"><option value="vert">Vertical</option><option value="tilt">Inclined</option></select></div>
+      <div id="splx" style="display:none">
+        <div class="row"><label for="sdip" title="Dip of the plane: 90 = vertical, 1 = almost horizontal">Dip</label><input id="sdip" type="number" min="1" max="89" step="1" value="45"><span class="val">&deg;</span></div>
+        <div class="row"><label for="sside" title="The plane dips from the line A-B to its left or right side">Dips to</label><select id="sside"><option value="left">the left of A-B</option><option value="right">the right of A-B</option></select></div>
+        <div class="row"><label for="szref" title="The line A-B lies at this elevation; empty = the top of the model">Line at z</label><input id="szref" type="number" step="any" placeholder="top"><span class="val">m</span></div>
+      </div>
       <div class="row"><label for="sbuf" title="Boreholes closer to the line than this are projected onto the section">Corridor</label><input id="sbuf" type="number" min="0" step="any" value="50"><span class="val">m</span></div>
       <div class="row"><label for="ssrc">Model</label><select id="ssrc"></select></div>
       <label class="chk"><input type="checkbox" id="sflt" checked> Include the faults</label>
@@ -280,6 +297,8 @@ canvas.picking{cursor:crosshair}
     <fieldset class="closed" id="mfs"><legend>Prepared 2D sections</legend>
       <div class="row"><input id="mlfilter" type="text" class="wideinp" maxlength="60" placeholder="Filter by name" autocomplete="off" title="Shows only the sections whose name contains the text (Check all / none / Invert and the planes buttons act on the shown ones)"></div>
       <div class="fl" id="mlist" style="max-height:220px"></div>
+      <div class="btns"><button id="mlprev" title="Select the previous section of the list ([ key)">&laquo; Previous</button><button id="mlnext" title="Select the next section of the list (] key)">Next &raquo;</button></div>
+      <label class="chk"><input type="checkbox" id="mlsolo"> Show only the plane of the selected section</label>
       <div class="btns"><button id="mlshow" title="Show the planes of all the listed sections">Show all planes</button><button id="mlhide" title="Hide the planes of all the listed sections">Hide all planes</button></div>
       <div class="btns"><button id="mladd" title="Add the line defined in Create 2D section to the list">Add current</button><button id="mlupd" title="Replace the selected section by the line and the settings of Create 2D section">Update</button><button id="mlren" title="Give the selected section the name from the Name box of Create 2D section">Rename</button><button id="mldel">Delete</button></div>
       <div class="btns"><button id="mlall">Check all</button><button id="mlnone">Check none</button><button id="mlinv">Invert</button></div>
@@ -532,7 +551,7 @@ uniform mat4 uV; uniform float uZs;
 uniform float uLightLines; uniform float uDepth; uniform vec2 uZr; uniform float uHi; uniform float uOrtho;
 uniform mediump sampler2DArray uTex; uniform float uTexLayer; uniform float uTexScale; uniform float uTexAsp; uniform float uTexZ; uniform vec3 uTexLine;
 uniform vec3 uColor; uniform float uAlpha; uniform int uMode; uniform vec2 uId;
-uniform int uClipAxis; uniform float uClipPos; uniform float uClipSign;
+uniform int uClipAxis; uniform float uClipPos; uniform float uClipSign; uniform vec3 uClipN;
 layout(location=0) out vec4 o0;
 layout(location=1) out vec4 o1;
 // normalize(vec3(0.0)) is NaN (black pixels): a degenerate or tiny triangle has a zero cross product
@@ -542,7 +561,7 @@ vec3 safeNormal(vec3 c) {
 }
 void main(){
   if (uClipAxis >= 0) {
-    float c = uClipAxis == 0 ? vWorld.x : (uClipAxis == 1 ? vWorld.y : vWorld.z);
+    float c = uClipAxis == 0 ? vWorld.x : (uClipAxis == 1 ? vWorld.y : (uClipAxis == 2 ? vWorld.z : dot(uClipN, vWorld)));
     if ((c - uClipPos) * uClipSign > 0.0) discard;
   }
   if (uMode == 1) {
@@ -621,7 +640,7 @@ try {
   if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
 } catch (e) { fail(T('Shader error: ') + e.message); return; }
 const U = {};
-['uV', 'uP', 'uZs', 'uColor', 'uAlpha', 'uMode', 'uId', 'uClipAxis', 'uClipPos', 'uClipSign', 'uTex', 'uTexLayer', 'uTexScale', 'uTexAsp', 'uTexZ', 'uTexLine',
+['uV', 'uP', 'uZs', 'uColor', 'uAlpha', 'uMode', 'uId', 'uClipAxis', 'uClipPos', 'uClipSign', 'uClipN', 'uTex', 'uTexLayer', 'uTexScale', 'uTexAsp', 'uTexZ', 'uTexLine',
   'uSmooth', 'uSpec', 'uShin', 'uGloss', 'uPatStr', 'uSoft', 'uLightLines', 'uDepth', 'uZr', 'uHi', 'uOrtho']
   .forEach(n => U[n] = gl.getUniformLocation(prog, n));
 
@@ -758,7 +777,7 @@ meshes.forEach(m => { m.tex = texOf(m.litho); m.asp = texAsp(m.litho); });
 const DEF = (S.defaults && typeof S.defaults === 'object') ? S.defaults : {};      // start values (checked by the plugin)
 function dnum(k, d, lo, hi) { const v = DEF[k]; return typeof v === 'number' && isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d; }
 const st = {
-  fLabels: true, zs: 1, edges: !!S.edges_on, grid: true, ortho: false, bg: '', bgHex: '#e9eaee', dark: false, legend: true, clipAxis: -1, clipFlip: false, clipFrac: 0.5,
+  fLabels: true, zs: 1, edges: !!S.edges_on, grid: true, ortho: false, bg: '', bgHex: '#e9eaee', dark: false, legend: true, clipAxis: -1, clipFlip: false, clipFrac: 0.5, clipAz: 90, clipDip: 45,
   bhMode: 2, bhNames: true, vis: {}, gvis: {}, op: {}, sel: [], tex: false, texSize: 100,
   smooth: DEF.shading !== 'flat', spec: dnum('specular', 0.08, 0, 1), depth: dnum('depth_shade', 0.12, 0, 0.6),
   ssao: DEF.ssao === true, ssaoS: dnum('ssao_strength', 0.6, 0, 1), ssaoR: 1,
@@ -808,13 +827,33 @@ function lightLines(c) {                        // c = [r, g, b] 0..1
   return 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]) < LIGHT_BELOW;
 }
 function hex(c) { const n = parseInt(c.slice(1), 16); return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255]; }
+// the inclined cutting plane (0.32.1): the normal of the plane that dips by clipDip towards the azimuth clipAz
+function clipNormal() {
+  const a = st.clipAz * D2R, d = st.clipDip * D2R;
+  return [Math.sin(a) * Math.sin(d), Math.cos(a) * Math.sin(d), Math.cos(d)];
+}
+function clipRange(ax) {                      // the range of the coordinate (or of the distance along the normal) over the model box
+  if (ax !== 3) return [bmin[ax], bmax[ax]];
+  const n = clipNormal(); let lo = Infinity, hi = -Infinity;
+  for (let i = 0; i < 8; i++) {
+    const v = n[0] * (i & 1 ? bmax[0] : bmin[0]) + n[1] * (i & 2 ? bmax[1] : bmin[1]) + n[2] * (i & 4 ? bmax[2] : bmin[2]);
+    lo = Math.min(lo, v); hi = Math.max(hi, v);
+  }
+  return [lo, hi];
+}
+function clipValue() { const r = clipRange(st.clipAxis); return r[0] + (r[1] - r[0]) * st.clipFrac; }
+function clipCut(x, y, z) {                   // is the point on the removed side of the cutting plane?
+  const ax = st.clipAxis; if (ax < 0) return false;
+  const c = ax === 3 ? clipNormal()[0] * x + clipNormal()[1] * y + clipNormal()[2] * z : [x, y, z][ax];
+  return (c - clipValue()) * (st.clipFlip ? -1 : 1) > 0;
+}
 function clipUniforms() {
   const ax = st.clipAxis;
   gl.uniform1i(U.uClipAxis, ax);
   if (ax >= 0) {
-    const lo = bmin[ax], hi = bmax[ax];
-    gl.uniform1f(U.uClipPos, lo + (hi - lo) * st.clipFrac);
+    gl.uniform1f(U.uClipPos, clipValue());
     gl.uniform1f(U.uClipSign, st.clipFlip ? -1 : 1);
+    if (ax === 3) gl.uniform3fv(U.uClipN, clipNormal());
   }
 }
 function visible(m) { return st.vis[m.litho] && st.gvis[m.group] !== false && opOf(m.litho) > 0.001; }
@@ -1111,10 +1150,7 @@ function overlay() {
     const el = bhLabels[i], isSel = i === st.bhSel;
     const hide = () => { if (el._h !== true) { el.style.display = 'none'; el._h = true; } };
     if (!showNames || (farOff && !isSel)) { hide(); return; }
-    if (st.clipAxis >= 0) {
-      const c = t.pts[st.clipAxis], lim = bmin[st.clipAxis] + (bmax[st.clipAxis] - bmin[st.clipAxis]) * st.clipFrac;
-      if ((c - lim) * (st.clipFlip ? -1 : 1) > 0) { hide(); return; }
-    }
+    if (clipCut(t.pts[0], t.pts[1], t.pts[2])) { hide(); return; }
     const p = project([t.pts[0], t.pts[1], t.pts[2]]);
     if (!p || p[0] < -40 || p[0] > W + 40 || p[1] < -20 || p[1] > H + 20) { hide(); return; }
     if (crowd && !isSel) {
@@ -1364,10 +1400,13 @@ $('tex').onchange = e => { st.tex = e.target.checked; dirty(); };
 $('texs').oninput = e => { st.texSize = parseInt(e.target.value); $('texsv').textContent = st.texSize + '%'; dirty(); };
 function clipLabel() {
   const ax = st.clipAxis; if (ax < 0) { $('cposv').textContent = ''; return; }
-  const v = bmin[ax] + (bmax[ax] - bmin[ax]) * st.clipFrac;
-  $('cposv').textContent = ax === 2 ? v.toFixed(1) : Math.round(v + ORG[ax]);
+  const v = clipValue();
+  $('cposv').textContent = ax === 3 ? (v - clipRange(3)[0]).toFixed(0) + ' m' : ax === 2 ? v.toFixed(1) : Math.round(v + ORG[ax]);
+  $('cincr').style.display = ax === 3 ? '' : 'none';
 }
 $('cax').onchange = e => { st.clipAxis = parseInt(e.target.value); clipLabel(); dirty(); };
+$('caz').oninput = e => { const v = parseFloat(e.target.value); if (isFinite(v)) { st.clipAz = ((v % 360) + 360) % 360; clipLabel(); dirty(); } };
+$('cdip').oninput = e => { const v = parseFloat(e.target.value); if (isFinite(v)) { st.clipDip = Math.min(90, Math.max(1, v)); clipLabel(); dirty(); } };
 $('cpos').oninput = e => { st.clipFrac = parseInt(e.target.value) / 1000; clipLabel(); dirty(); };
 $('cflip').onchange = e => { st.clipFlip = e.target.checked; dirty(); };
 $('bhm').onchange = e => { st.bhMode = parseInt(e.target.value); dirty(); };
@@ -1697,10 +1736,7 @@ function drawFaultPlane(g, cell) {           // called inside the sorted transpa
 function placeFaultLabels() {
   fGl.forEach(g => {
     const el = g.lab; if (!st.fLabels || !g.f.vis) { el.style.display = 'none'; return; }
-    if (st.clipAxis >= 0) {
-      const c = g.g.M[st.clipAxis], lim = bmin[st.clipAxis] + (bmax[st.clipAxis] - bmin[st.clipAxis]) * st.clipFrac;
-      if ((c - lim) * (st.clipFlip ? -1 : 1) > 0) { el.style.display = 'none'; return; }
-    }
+    if (clipCut(g.g.M[0], g.g.M[1], g.g.M[2])) { el.style.display = 'none'; return; }
     const p = project(g.g.M);
     if (!p || p[0] < -40 || p[0] > W + 40 || p[1] < -20 || p[1] > H + 20) { el.style.display = 'none'; return; }
     el.style.display = 'block'; el.style.left = p[0] + 'px'; el.style.top = (p[1] - 4) + 'px';
@@ -1871,7 +1907,7 @@ rebuildFaultGl(); refreshList(); toForm();
 // The geologist defines a vertical plane (a line in plan) here; the section itself is cut in QGIS from the same
 // model (model3d.section_polygons).  The page only draws a PREVIEW (the plane, the corridor, the intersections, the
 // boreholes that will be projected) and sends the definition: by the local bridge (POST to 127.0.0.1) or as a file.
-const sec = {pts: [], pick: null, gl: null, lab: [], timer: 0, sig: '', inCorr: [], cutN: 0, busy: false};
+const sec = {pts: [], row: [], kLab: [], pick: null, gl: null, lab: [], timer: 0, sig: '', inCorr: [], cutN: 0, busy: false};
 const SEC_SCHEMA = 'borehole_sections.section3d';
 const secLab = ['A', 'B'].map(t => { const d = document.createElement('div'); d.className = 'lab sec'; d.textContent = t; d.style.display = 'none'; labelsDiv.appendChild(d); return d; });
 const secMsg = (txt, kind) => { const e = $('smsg'); e.textContent = txt || ''; e.className = kind || ''; };
@@ -1919,28 +1955,61 @@ function secFree() {
 }
 function secVao(arr) { if (!arr.length) return null; const o = mkVao(arr); o.n = arr.length / 3; return o; }
 function secTriCount() { let n = 0; for (const m of meshes) n += m.tri.length / 3; return n; }
+function secPlaneGeom(P, pl) {                // {fill, lines} of the plane: vertical pieces of the line, or the inclined plane
+  const z0 = bmin[2], z1 = bmax[2], fill = [], lines = [];
+  if (pl && secSegs(P).length === 1) {
+    const fr = secFrame(P, pl), lim = horiz * 4 * fr.tan;                 // a very flat plane is cut at a few model widths
+    const zlo = Math.max(z0, fr.zref - lim), zhi = Math.min(z1, fr.zref + lim);
+    const a = secPt(fr, 0, zlo), b = secPt(fr, fr.len, zlo), c = secPt(fr, fr.len, zhi), d = secPt(fr, 0, zhi);
+    fill.push(...a, ...b, ...c, ...a, ...c, ...d);
+    lines.push(...a, ...b, ...b, ...c, ...c, ...d, ...d, ...a);
+    return {fill, lines, fr};
+  }
+  for (const g of secSegs(P)) {
+    const x0 = g.x, y0 = g.y, x1 = g.x + g.ux * g.len, y1 = g.y + g.uy * g.len;
+    fill.push(x0, y0, z0, x1, y1, z0, x1, y1, z1, x0, y0, z0, x1, y1, z1, x0, y0, z1);
+    lines.push(x0, y0, z0, x1, y1, z0, x1, y1, z0, x1, y1, z1, x1, y1, z1, x0, y0, z1, x0, y0, z1, x0, y0, z0);
+  }
+  return {fill, lines, fr: null};
+}
+function secHits(fr, buf) {                   // where the boreholes pierce the inclined plane: [{i, p:[x,y,z], u}]
+  const out = [];
+  traces.forEach((t, i) => {
+    const q = t.pts; let prev = null;
+    for (let k = 0; k + 2 < q.length; k += 3) {
+      const d = (q[k] - fr.x) * fr.n[0] + (q[k + 1] - fr.y) * fr.n[1] + (q[k + 2] - fr.zref) * fr.n[2];
+      if (prev && (prev.d <= 0) !== (d <= 0)) {
+        const f = prev.d / (prev.d - d), x = prev.x + f * (q[k] - prev.x), y = prev.y + f * (q[k + 1] - prev.y), z = prev.z + f * (q[k + 2] - prev.z);
+        const u = (x - fr.x) * fr.ux + (y - fr.y) * fr.uy;
+        if (u >= -buf && u <= fr.len + buf) { out.push({i, p: [x, y, z], u}); return; }
+      }
+      prev = {d, x: q[k], y: q[k + 1], z: q[k + 2]};
+    }
+  });
+  return out;
+}
 function secBuildLight() {                    // the plane, the outline, the arrow, the corridor boundary, the boreholes
   secFree();
   const P = secLocal(), segs = secSegs(P), buf = Math.max(0, parseFloat($('sbuf').value) || 0);
   if (!secValid() || !segs.length) { sec.inCorr = []; secInfo(); dirty(); return; }
-  const z0 = bmin[2], z1 = bmax[2], fill = [], lines = [], g = {};
-  for (const s of segs) {
-    const x0 = s.x, y0 = s.y, x1 = s.x + s.ux * s.len, y1 = s.y + s.uy * s.len;
-    fill.push(x0, y0, z0, x1, y1, z0, x1, y1, z1, x0, y0, z0, x1, y1, z1, x0, y0, z1);
-    lines.push(x0, y0, z0, x1, y1, z0, x1, y1, z0, x1, y1, z1, x1, y1, z1, x0, y0, z1, x0, y0, z1, x0, y0, z0);
-  }
+  const z0 = bmin[2], z1 = bmax[2], g = {}, pl = secPlane();
+  const pg = secPlaneGeom(P, pl), fill = pg.fill, lines = pg.lines, fr = pg.fr;
   { // an arrow along the top edge: the direction of the stationing A -> B (in the middle of the line)
     let half = secLength(P) / 2, s = segs[0];
     for (const q of segs) if (half <= q.s0 + q.len) { s = q; break; }
     const t = Math.min(Math.max(half - s.s0, 0), s.len), L = Math.min(secLength(P) * 0.12, horiz * 0.1), h = L * 0.28;
-    const cx = s.x + s.ux * t, cy = s.y + s.uy * t, z = z1, tx = cx + s.ux * L / 2, ty = cy + s.uy * L / 2;
+    const sh = fr ? secOff(fr, Math.min(z1, fr.zref + horiz * 4 * fr.tan)) : 0, ox = fr ? fr.hx * sh : 0, oy = fr ? fr.hy * sh : 0;
+    const zt = fr ? Math.min(z1, fr.zref + horiz * 4 * fr.tan) : z1;
+    const cx = s.x + s.ux * t + ox, cy = s.y + s.uy * t + oy, z = zt, tx = cx + s.ux * L / 2, ty = cy + s.uy * L / 2;
     lines.push(cx - s.ux * L / 2, cy - s.uy * L / 2, z, tx, ty, z,
       tx, ty, z, tx - s.ux * h + s.nx * h * 0.6, ty - s.uy * h + s.ny * h * 0.6, z,
       tx, ty, z, tx - s.ux * h - s.nx * h * 0.6, ty - s.uy * h - s.ny * h * 0.6, z);
   }
+  sec.kinks = secBreaks(P);                       // kinks of a broken line: a teal vertical line over the whole height
+  if (sec.kinks.length) { const kl = []; for (const k of sec.kinks) kl.push(k.x, k.y, z0, k.x, k.y, z1); g.kink = secVao(kl); }
   g.fill = secVao(fill); g.line = secVao(lines);
   // the corridor: two lines at +-buffer laid on the terrain (the highest point of the model above them)
-  if (buf > 0) {
+  if (buf > 0 && !fr) {
     const cheap = secTriCount() * 120 > 6e7;           // a huge model: the corridor is drawn at the top of the model
     const cor = [];
     for (const s of segs) for (const side of [1, -1]) {
@@ -1954,23 +2023,35 @@ function secBuildLight() {                    // the plane, the outline, the arr
     }
     g.cor = secVao(cor);
   }
-  sec.inCorr = secCorridor(P, buf);
   const bh = [];
-  for (const i of sec.inCorr) { const p = traces[i].pts; for (let k = 0; k + 5 < p.length; k += 3) bh.push(p[k], p[k + 1], p[k + 2], p[k + 3], p[k + 4], p[k + 5]); }
+  if (fr) {                                       // inclined plane: the boreholes are marked where they pierce it
+    const hits = secHits(fr, buf), r = horiz * 0.012; sec.inCorr = hits.map(h => h.i);
+    for (const h of hits) { const [x, y, z] = h.p;
+      bh.push(x - r, y, z, x + r, y, z, x, y - r, z, x, y + r, z, x, y, z - r, x, y, z + r); }
+  } else {
+    sec.inCorr = secCorridor(P, buf);
+    for (const i of sec.inCorr) { const p = traces[i].pts; for (let k = 0; k + 5 < p.length; k += 3) bh.push(p[k], p[k + 1], p[k + 2], p[k + 3], p[k + 4], p[k + 5]); }
+  }
   g.bh = secVao(bh);
   sec.gl = g; secInfo(); dirty();
 }
+function secCutFree(g) { if (g && g.cut) { g.cut.forEach(c => { gl.deleteVertexArray(c.line.v); gl.deleteBuffer(c.line.b); if (c.band) { gl.deleteVertexArray(c.band.v); gl.deleteBuffer(c.band.b); } }); g.cut = null; } }
 function secCutBuild() {                      // the intersections of the visible bodies with the plane (heavy: after a pause)
   sec.timer = 0; sec.sig = secSig();
-  const g = sec.gl; if (g && g.cut) { gl.deleteVertexArray(g.cut.v); gl.deleteBuffer(g.cut.b); g.cut = null; }
+  const g = sec.gl; secCutFree(g);
   sec.cutN = 0;
   if (!g || !$('scutl').checked || !$('sshow').checked) { secInfo(); dirty(); return; }
-  const segs = secSegs(secLocal()), out = [], LIMIT = 700000;
+  const P = secLocal(), pl = secPlane(), segs = secSegs(P), LIMIT = 400000, bandW = horiz * 0.0014;     // bandW: half width of the coloured band
+  // the planes to cut with: a vertical piece of the line (normal nx, ny, 0) or the inclined plane (normal n through the line at z_ref)
+  const fr = pl && segs.length === 1 ? secFrame(P, pl) : null;
+  const cuts = fr ? [{x: fr.x, y: fr.y, z: fr.zref, n: fr.n, ux: fr.ux, uy: fr.uy, len: fr.len}]
+                  : segs.map(q => ({x: q.x, y: q.y, z: 0, n: [q.nx, q.ny, 0], ux: q.ux, uy: q.uy, len: q.len}));
+  const groups = new Map(); let total = 0;
   outer: for (const m of meshes) {
     if (!visible(m) || !secGroupOk(m.group)) continue;
-    const Pp = m.pos, Tt = m.tri;
-    for (const s of segs) {
-      const dist = i => (Pp[3 * i] - s.x) * s.nx + (Pp[3 * i + 1] - s.y) * s.ny;
+    const Pp = m.pos, Tt = m.tri; let G = groups.get(m.litho); if (!G) { G = {seg: [], n: cuts[0].n}; groups.set(m.litho, G); }
+    for (const c of cuts) {
+      const dist = i => (Pp[3 * i] - c.x) * c.n[0] + (Pp[3 * i + 1] - c.y) * c.n[1] + (Pp[3 * i + 2] - c.z) * c.n[2];
       for (let k = 0; k + 2 < Tt.length; k += 3) {
         const v = [Tt[k], Tt[k + 1], Tt[k + 2]], d = v.map(dist), f = d.map(x => x >= 0);
         if (f[0] === f[1] && f[1] === f[2]) continue;
@@ -1982,25 +2063,42 @@ function secCutBuild() {                      // the intersections of the visibl
           pts.push([Pp[3 * i] + t * (Pp[3 * j] - Pp[3 * i]), Pp[3 * i + 1] + t * (Pp[3 * j + 1] - Pp[3 * i + 1]), Pp[3 * i + 2] + t * (Pp[3 * j + 2] - Pp[3 * i + 2])]);
         }
         if (pts.length !== 2) continue;
-        const a = (pts[0][0] - s.x) * s.ux + (pts[0][1] - s.y) * s.uy, b = (pts[1][0] - s.x) * s.ux + (pts[1][1] - s.y) * s.uy;
-        if ((a < 0 && b < 0) || (a > s.len && b > s.len)) continue;           // outside this piece of the line
-        out.push(...pts[0], ...pts[1]);
-        if (out.length > LIMIT * 6) break outer;
+        const a = (pts[0][0] - c.x) * c.ux + (pts[0][1] - c.y) * c.uy, b = (pts[1][0] - c.x) * c.ux + (pts[1][1] - c.y) * c.uy;
+        if ((a < 0 && b < 0) || (a > c.len && b > c.len)) continue;           // outside this piece of the line
+        G.seg.push(pts[0], pts[1], c.n); total++;
+        if (total > LIMIT) break outer;
       }
     }
   }
-  sec.cutN = out.length / 6;
-  g.cut = secVao(out); secInfo(); dirty();
+  sec.cutN = total; const res = [];
+  groups.forEach((G, litho) => {
+    if (!G.seg.length) return;
+    const ln = [], band = [];
+    for (let k = 0; k < G.seg.length; k += 3) {
+      const a = G.seg[k], b = G.seg[k + 1], n = G.seg[k + 2];
+      ln.push(...a, ...b);
+      // a band in the plane (a few pixels wide): the direction of the segment x the normal
+      const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+      let sx = dy * n[2] - dz * n[1], sy = dz * n[0] - dx * n[2], sz = dx * n[1] - dy * n[0]; const l = Math.hypot(sx, sy, sz);
+      if (l < 1e-12) continue; sx *= bandW / l; sy *= bandW / l; sz *= bandW / l;
+      band.push(a[0] - sx, a[1] - sy, a[2] - sz, a[0] + sx, a[1] + sy, a[2] + sz, b[0] + sx, b[1] + sy, b[2] + sz,
+        a[0] - sx, a[1] - sy, a[2] - sz, b[0] + sx, b[1] + sy, b[2] + sz, b[0] - sx, b[1] - sy, b[2] - sz);
+    }
+    res.push({litho, line: secVao(ln), band: secVao(band)});
+  });
+  g.cut = res; secInfo(); dirty();
 }
 function secSig() { return meshes.map(m => (visible(m) && secGroupOk(m.group) ? 1 : 0)).join('') + '|' + $('ssrc').value; }
 function secSchedule() { clearTimeout(sec.timer); sec.timer = setTimeout(secCutBuild, 180); }
 function secInfo() {
   const e = $('sinfo');
   if (!secValid()) { e.textContent = T('Define the line: two points are needed.'); return; }
-  const P = sec.pts, az = ((Math.atan2(P[1][0] - P[0][0], P[1][1] - P[0][1]) / D2R) % 360 + 360) % 360;
+  const P = sec.pts, az = ((Math.atan2(P[1][0] - P[0][0], P[1][1] - P[0][1]) / D2R) % 360 + 360) % 360, pl = secPlane();
   const names = sec.inCorr.slice(0, 8).map(i => traces[i].name).join(', ') + (sec.inCorr.length > 8 ? ', …' : '');
-  e.textContent = T('Length ') + r1(secLength(P), 1) + ' m' + (P.length > 2 ? T(' (broken line, ') + P.length + T(' points)') : T(', azimuth ') + r1(az, 1) + '°') +
-    T('  •  boreholes in the corridor: ') + sec.inCorr.length + (names ? ' (' + names + ')' : '');
+  const kn = (sec.kinks || []).length;
+  e.textContent = T('Length ') + r1(secLength(P), 1) + ' m' + (P.length > 2 ? T(' (broken line, ') + P.length + T(' points, ') + kn + T(' kinks)') : T(', azimuth ') + r1(az, 1) + '°') +
+    (pl ? T(', plane dips ') + r1(pl.dip, 1) + '° ' + (pl.side > 0 ? T('to the left') : T('to the right')) : '') +
+    (pl ? T('  •  boreholes piercing the plane: ') : T('  •  boreholes in the corridor: ')) + sec.inCorr.length + (names ? ' (' + names + ')' : '');
 }
 function secRefresh(heavy) {                  // the definition changed
   secBuildLight(); if (heavy !== false) secSchedule();
@@ -2013,11 +2111,39 @@ function secSyncFields() {
   set('sbx', L && L[0]); set('sby', L && L[1]);
 }
 function secMode() { return $('smode').value; }
+// --- inclined plane and kinks (0.32.1)
+function secPlane() {                         // {dip, side, zref} of the inclined plane, or null (a vertical section)
+  if (secMode() === 'cut' && st.clipAxis === 3) return st.clipDip >= 89.999 ? null : {dip: st.clipDip, side: 1, zref: bmax[2]};
+  if ($('spl').value !== 'tilt' || sec.pts.length !== 2) return null;
+  const dip = parseFloat($('sdip').value); if (!(dip >= 1 && dip < 90)) return null;
+  const zr = parseFloat($('szref').value);
+  return {dip, side: $('sside').value === 'right' ? -1 : 1, zref: isFinite(zr) ? zr : bmax[2]};
+}
+function secFrame(P, pl) {                    // P local, 2 points: the frame of the plane (as model3d.plane_frame)
+  const sg = secSegs(P)[0], sd = Math.sin(pl.dip * D2R), cd = Math.cos(pl.dip * D2R), hx = -sg.uy * pl.side, hy = sg.ux * pl.side;
+  return {x: sg.x, y: sg.y, ux: sg.ux, uy: sg.uy, hx, hy, sd, cd, len: sg.len, zref: pl.zref, tan: sd / cd,
+    n: [hx * sd, hy * sd, cd]};
+}
+function secOff(fr, z) { return (fr.zref - z) * fr.cd / fr.sd; }       // horizontal shift of the plane at the elevation z
+function secPt(fr, u, z) { const o = secOff(fr, z); return [fr.x + fr.ux * u + fr.hx * o, fr.y + fr.uy * u + fr.hy * o, z]; }
+function secBreaks(P) {                       // the kinks of a broken line: [{k, x, y, az1, az2, turn}] (kinks under 1 degree are not marked)
+  const out = [], sg = secSegs(P);
+  for (let i = 1; i < sg.length; i++) {
+    const a = sg[i - 1], b = sg[i], az1 = (Math.atan2(a.ux, a.uy) / D2R + 360) % 360, az2 = (Math.atan2(b.ux, b.uy) / D2R + 360) % 360;
+    let turn = az2 - az1; turn = ((turn + 540) % 360) - 180;
+    if (Math.abs(turn) >= 1) out.push({k: out.length + 1, x: b.x, y: b.y, az1, az2, turn});
+  }
+  return out;
+}
 function secFromMode() {                      // the points of the line from the chosen way of defining it (not the clicks)
   const m = secMode();
   if (m === 'bh') {
     const A = bhPoint(parseInt($('sba').value) || 0), B = bhPoint(parseInt($('sbb').value) || 0);
     sec.pts = A && B ? [[A[0] + ORG[0], A[1] + ORG[1]], [B[0] + ORG[0], B[1] + ORG[1]]] : [];
+  } else if (m === 'bhs') {
+    const pts = [];
+    for (const i of sec.row) { const A = bhPoint(i); if (A) pts.push([A[0] + ORG[0], A[1] + ORG[1]]); }
+    sec.pts = pts;
   } else if (m === 'num') {
     const cx = parseFloat($('scx').value), cy = parseFloat($('scy').value), az = (parseFloat($('saz').value) || 0) * D2R, L = parseFloat($('sle').value);
     if (isFinite(cx) && isFinite(cy) && isFinite(L) && L > 0) {
@@ -2025,7 +2151,14 @@ function secFromMode() {                      // the points of the line from the
     } else sec.pts = [];
   } else if (m === 'cut') {
     const ax = st.clipAxis;
-    if (ax === 0 || ax === 1) {
+    if (ax === 3) {                           // the inclined plane: its trace at the elevation z_ref, across the whole model
+      const a = st.clipAz * D2R, h = [Math.sin(a), Math.cos(a)], e = [Math.cos(a), -Math.sin(a)], n = clipNormal();
+      const k = (clipValue() - n[2] * bmax[2]) / Math.max(Math.sin(st.clipDip * D2R), 1e-9);
+      let lo = Infinity, hi = -Infinity;
+      for (let i = 0; i < 4; i++) { const v = e[0] * (i & 1 ? bmax[0] : bmin[0]) + e[1] * (i & 2 ? bmax[1] : bmin[1]); lo = Math.min(lo, v); hi = Math.max(hi, v); }
+      const q = t => [k * h[0] + t * e[0] + ORG[0], k * h[1] + t * e[1] + ORG[1]];
+      sec.pts = [q(lo), q(hi)];
+    } else if (ax === 0 || ax === 1) {
       const v = bmin[ax] + (bmax[ax] - bmin[ax]) * st.clipFrac, o = 1 - ax;       // ax 0: x = const, the line runs along y
       const lo = bmin[o] + ORG[o], hi = bmax[o] + ORG[o], c = v + ORG[ax];
       sec.pts = ax === 0 ? [[c, lo], [c, hi]] : [[lo, c], [hi, c]];
@@ -2037,9 +2170,10 @@ function secModeUi() {
   const m = secMode();
   $('spick').style.display = m === 'pick' ? '' : 'none'; $('sbh').style.display = m === 'bh' ? '' : 'none';
   $('snum').style.display = m === 'num' ? '' : 'none'; $('scut').style.display = m === 'cut' ? '' : 'none';
+  $('sbhs').style.display = m === 'bhs' ? '' : 'none'; secRowUi();
   secCancelPick();
   if (m !== 'pick') secFromMode();
-  if (m === 'cut' && !(st.clipAxis === 0 || st.clipAxis === 1)) secMsg(T('Choose X or Y in Section plane (cut) above.'), 'err'); else secMsg('');
+  if (m === 'cut' && !secCutOk()) secMsg(T('Choose X, Y or the inclined plane in Section plane (cut) above.'), 'err'); else secMsg('');
   secRefresh();
 }
 function secCancelPick() { sec.pick = null; canvas.classList.remove('picking'); ['spa', 'spb', 'spadd'].forEach(id => $(id).classList.remove('on')); }
@@ -2073,14 +2207,27 @@ $('scutl').onchange = () => secRefresh();
 // the Section plane (cut) above drives the line in the mode "Current section plane"
 ['cax', 'cpos'].forEach(id => $(id).addEventListener('input', () => { if (secMode() === 'cut') { secFromMode(); secRefresh(); secModeMsg(); } }));
 $('cax').addEventListener('change', () => { if (secMode() === 'cut') { secFromMode(); secRefresh(); secModeMsg(); } });
-function secModeMsg() { if (secMode() === 'cut') secMsg(st.clipAxis === 0 || st.clipAxis === 1 ? '' : T('Choose X or Y in Section plane (cut) above.'), st.clipAxis === 0 || st.clipAxis === 1 ? '' : 'err'); }
+function secCutOk() { return st.clipAxis === 0 || st.clipAxis === 1 || st.clipAxis === 3; }
+function secModeMsg() { if (secMode() === 'cut') secMsg(secCutOk() ? '' : T('Choose X, Y or the inclined plane in Section plane (cut) above.'), secCutOk() ? '' : 'err'); }
+function secRowUi() {                         // the list of boreholes of the broken line
+  $('sblist').textContent = sec.row.length ? sec.row.map(i => traces[i] ? traces[i].name : '?').join(' - ') : T('No borehole yet: choose one and press Add to the line.');
+}
+$('sbadd').onclick = () => { if (sec.row.length >= 200) return; sec.row.push(parseInt($('sbsel').value) || 0); secFromMode(); secRowUi(); secRefresh(); };
+$('sbrm').onclick = () => { sec.row.pop(); secFromMode(); secRowUi(); secRefresh(); };
+$('sbclr').onclick = () => { sec.row = []; secFromMode(); secRowUi(); secRefresh(); };
+function secPlaneUi() {
+  const cutTilt = secMode() === 'cut' && st.clipAxis === 3;
+  $('spl').disabled = cutTilt; $('splx').style.display = $('spl').value === 'tilt' && !cutTilt ? '' : 'none';
+}
+['spl', 'sdip', 'sside', 'szref'].forEach(id => $(id).addEventListener(id === 'spl' || id === 'sside' ? 'change' : 'input', () => { secPlaneUi(); secRefresh(); }));
+['caz', 'cdip'].forEach(id => $(id).addEventListener('input', () => { if (secMode() === 'cut') { secFromMode(); secRefresh(); secModeMsg(); } }));
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && sec.pick) { secCancelPick(); secMsg(''); } });
 (function secInit() {
   const mk = (sel, items) => { sel.textContent = ''; items.forEach(([v, t]) => { const o = document.createElement('option'); o.value = v; o.textContent = t; sel.appendChild(o); }); };
   mk($('ssrc'), [['', T('Visible models')]].concat((S.groups || []).map(g => [g, g])));
-  mk($('sba'), traces.map((t, i) => [String(i), t.name])); mk($('sbb'), traces.map((t, i) => [String(i), t.name]));
+  mk($('sba'), traces.map((t, i) => [String(i), t.name])); mk($('sbb'), traces.map((t, i) => [String(i), t.name])); mk($('sbsel'), traces.map((t, i) => [String(i), t.name]));
   if (traces.length > 1) $('sbb').value = '1';
-  $('smode').options[1].disabled = traces.length < 2;
+  $('smode').options[1].disabled = traces.length < 2; $('smode').options[2].disabled = traces.length < 2;
   const cx = (bmin[0] + bmax[0]) / 2 + ORG[0], cy = (bmin[1] + bmax[1]) / 2 + ORG[1];
   $('scx').value = r1(cx, 1); $('scy').value = r1(cy, 1); $('saz').value = '90'; $('sle').value = Math.max(1, Math.round(horiz * 0.8 / 5) * 5);
   $('ssend').disabled = !BRIDGE;
@@ -2108,11 +2255,13 @@ function secFaultList() {                     // the visible faults as planes (a
 }
 function secWorkingDef() {                    // the line and the settings of the panel Create 2D section
   return {line: sec.pts.map(p => [p[0], p[1]]), buffer: Math.max(0, parseFloat($('sbuf').value) || 0), source: secSources(),
-    flt: $('sflt').checked, map: $('smap').checked};
+    flt: $('sflt').checked, map: $('smap').checked, plane: secPlane()};
 }
 function secDefinitionFor(name, d, fl, lit) {
-  return {schema: SEC_SCHEMA, version: 1, name: name, line: d.line, buffer: d.buffer, source: d.source, include_faults: d.flt,
-    faults: d.flt ? fl : [], lithologies: lit, vertical_scale: st.zs, add_line_to_map: d.map};
+  const o = {schema: SEC_SCHEMA, version: d.plane ? 2 : 1, name: name, line: d.line, buffer: d.buffer, source: d.source, include_faults: d.flt && !d.plane,
+    faults: d.flt && !d.plane ? fl : [], lithologies: lit, vertical_scale: d.plane ? null : st.zs, add_line_to_map: d.map};
+  if (d.plane) o.plane = {dip: d.plane.dip, side: d.plane.side < 0 ? 'right' : 'left', z_ref: d.plane.zref};
+  return o;
 }
 function secDefinition() {
   const d = secWorkingDef();
@@ -2120,6 +2269,7 @@ function secDefinition() {
 }
 function secCheck() {
   if (!secValid()) { secMsg(T('Define the line first: two different points are needed.'), 'err'); return false; }
+  if ($('spl').value === 'tilt' && secMode() !== 'cut' && sec.pts.length !== 2) { secMsg(T('An inclined plane needs a straight line of two points.'), 'err'); return false; }
   return true;
 }
 $('ssend').onclick = () => {
@@ -2156,7 +2306,13 @@ function drawSectionPreview() {
   if (g.line) { gl.uniform3f(U.uColor, 0.08, 0.4, 0.9); gl.bindVertexArray(g.line.v); gl.drawArrays(gl.LINES, 0, g.line.n); }
   if (g.cor) { gl.uniform3f(U.uColor, 0.95, 0.55, 0.0); gl.bindVertexArray(g.cor.v); gl.drawArrays(gl.LINES, 0, g.cor.n); }
   gl.disable(gl.DEPTH_TEST);                         // the intersections and the projected boreholes stay visible inside the bodies
-  if (g.cut) { gl.uniform3f(U.uColor, st.dark ? 1 : 0.75, st.dark ? 0.35 : 0.05, 0.1); gl.bindVertexArray(g.cut.v); gl.drawArrays(gl.LINES, 0, g.cut.n); }
+  if (g.kink) { gl.uniform3f(U.uColor, 0.0, 0.62, 0.6); gl.bindVertexArray(g.kink.v); gl.drawArrays(gl.LINES, 0, g.kink.n); }
+  if (g.cut) {                                       // the intersections: a band in the colour of the lithology with a dark / light edge line
+    for (const c of g.cut) {
+      gl.uniform3f(U.uColor, st.dark ? 1 : 0.05, st.dark ? 1 : 0.05, st.dark ? 1 : 0.05); gl.bindVertexArray(c.line.v); gl.drawArrays(gl.LINES, 0, c.line.n);
+      if (c.band) { const k = hex(/^#[0-9a-fA-F]{6}$/.test(colors[c.litho] || '') ? colors[c.litho] : '#ff8800'); gl.uniform3f(U.uColor, k[0], k[1], k[2]); gl.bindVertexArray(c.band.v); gl.drawArrays(gl.TRIANGLES, 0, c.band.n); }
+    }
+  }
   if (g.bh) { gl.uniform3f(U.uColor, 0.0, 0.7, 1.0); gl.bindVertexArray(g.bh.v); gl.drawArrays(gl.LINES, 0, g.bh.n); }
   gl.enable(gl.DEPTH_TEST); gl.bindVertexArray(null);
   if (sec.sig !== '' && sec.sig !== secSig() && !sec.timer) secSchedule();      // a layer or a model was shown / hidden
@@ -2164,9 +2320,18 @@ function drawSectionPreview() {
 function placeSectionLabels() {
   placeStoredLabels();
   const ok = sec.gl && $('sshow').checked && secValid();
+  const ks = ok ? (sec.kinks || []) : [];
+  while (sec.kLab.length < ks.length) { const d = document.createElement('div'); d.className = 'lab sec'; d.style.color = '#009e99'; d.style.display = 'none'; labelsDiv.appendChild(d); sec.kLab.push(d); }
+  sec.kLab.forEach((el, i) => {
+    const k = ks[i], p = k ? project([k.x, k.y, bmax[2]]) : null;
+    if (!p || p[0] < -40 || p[0] > W + 40 || p[1] < -20 || p[1] > H + 20) { el.style.display = 'none'; return; }
+    el.textContent = 'K' + k.k; el.title = T('Kink of the line: ') + r1(k.az1, 1) + '° → ' + r1(k.az2, 1) + '° (' + (k.turn > 0 ? '+' : '') + r1(k.turn, 1) + '°)';
+    el.style.display = 'block'; el.style.left = p[0] + 'px'; el.style.top = (p[1] - 4) + 'px';
+  });
   secLab.forEach((el, i) => {
     if (!ok) { el.style.display = 'none'; return; }
-    const q = secLocal(), p = project([q[i ? q.length - 1 : 0][0], q[i ? q.length - 1 : 0][1], bmax[2]]);
+    const q = secLocal(), e = q[i ? q.length - 1 : 0], pl = secPlane(), fr = pl && q.length === 2 ? secFrame(q, pl) : null;
+    const p = project(fr ? secPt(fr, i ? fr.len : 0, bmax[2]) : [e[0], e[1], bmax[2]]);
     if (!p || p[0] < -40 || p[0] > W + 40 || p[1] < -20 || p[1] > H + 20) { el.style.display = 'none'; return; }
     el.style.display = 'block'; el.style.left = p[0] + 'px'; el.style.top = (p[1] - 4) + 'px';
   });
@@ -2198,6 +2363,7 @@ function mlAdd(name, def, vis, chk) {
   lab.textContent = s.name; lab.style.color = s.color; secs.push(s); return s;
 }
 function mlLength(s) { return secLength(s.def.line); }
+const mlTag = s => (s.def.plane ? ' ' + Math.round(s.def.plane.dip) + '°' : '') + (s.def.line.length > 2 ? ' K' + secBreaks(s.def.line).length : '');
 const mlShown = () => { const q = ($('mlfilter').value || '').trim().toLowerCase(); return q ? secs.filter(s => s.name.toLowerCase().includes(q)) : secs; };
 function mlList() {
   const box = $('mlist'); box.textContent = '';
@@ -2209,7 +2375,7 @@ function mlList() {
     mk.onclick = e => e.stopPropagation(); mk.onchange = () => { s.chk = mk.checked; mlCount(); };
     const sw = document.createElement('span'); sw.className = 'sw'; sw.style.background = s.color;
     const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = s.name; nm.title = s.name;
-    const ds = document.createElement('span'); ds.className = 'ds'; ds.textContent = Math.round(mlLength(s)) + ' m';
+    const ds = document.createElement('span'); ds.className = 'ds'; ds.textContent = Math.round(mlLength(s)) + ' m' + mlTag(s);
     row.append(ey, mk, sw, nm, ds); row.onclick = () => mlSelect(s.id); box.appendChild(row);
   });
   if (secs.length && !mlShown().length) { const h = document.createElement('div'); h.className = 'hint'; h.style.padding = '2px 6px'; h.textContent = T('No section matches the filter.'); box.appendChild(h); }
@@ -2227,8 +2393,23 @@ function mlSelect(id) {
   $('sname').value = s.name; $('sbuf').value = s.def.buffer; $('sflt').checked = s.def.flt; $('smap').checked = s.def.map;
   const one = s.def.source && s.def.source.length === 1 ? s.def.source[0] : '';
   $('ssrc').value = Array.from($('ssrc').options).some(o => o.value === one) ? one : '';
-  $('smode').value = 'pick'; secModeUi(); secSyncFields(); secRefresh();
+  const pl = s.def.plane; $('spl').value = pl ? 'tilt' : 'vert';
+  if (pl) { $('sdip').value = pl.dip; $('sside').value = pl.side < 0 ? 'right' : 'left'; $('szref').value = pl.zref; }
+  $('smode').value = 'pick'; secModeUi(); secPlaneUi(); secSyncFields(); secRefresh();
 }
+function mlStep(dir) {                        // quick switching: the previous / next section of the shown list
+  const list = mlShown(); if (!list.length) return;
+  let i = list.findIndex(s => s.id === secCur); i = i < 0 ? (dir > 0 ? 0 : list.length - 1) : (i + dir + list.length) % list.length;
+  if (list[i].id === secCur) return;
+  mlSelect(list[i].id); const row = $('mlist').querySelector('.fi.sel'); if (row && row.scrollIntoView) row.scrollIntoView({block: 'nearest'});
+}
+$('mlprev').onclick = () => mlStep(-1); $('mlnext').onclick = () => mlStep(1);
+$('mlsolo').onchange = () => dirty();
+document.addEventListener('keydown', e => {
+  if (e.ctrlKey || e.altKey || e.metaKey || (e.key !== '[' && e.key !== ']')) return;
+  const t = document.activeElement; if (t && /^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName) && t.type !== 'checkbox') return;
+  mlStep(e.key === ']' ? 1 : -1);
+});
 const curSec = () => secs.find(s => s.id === secCur) || null;
 $('mladd').onclick = () => {
   if (!secCheck()) { mlMsg(T('Define the line first: two different points are needed.'), 'err'); return; }
@@ -2354,6 +2535,8 @@ $('flcsv').onclick = () => {
     for (let d = 0; d <= len + 1e-9; d += ds) { o += '<line x1="' + X(d) + '" x2="' + X(d) + '" y1="' + (MT + ph) + '" y2="' + (MT + ph + 4) + '" stroke="#333"/><text x="' + X(d) + '" y="' + (MT + ph + 16) + '" font-size="10" text-anchor="middle">' + Math.round(d) + '</text>'; }
     o += '<text x="' + (L + pw / 2) + '" y="' + (H - 8) + '" font-size="11" text-anchor="middle">' + svEsc(T('distance along the line [m]')) + '</text>';
     o += '<text x="14" y="' + (MT + ph / 2) + '" font-size="11" text-anchor="middle" transform="rotate(-90 14 ' + (MT + ph / 2) + ')">' + svEsc(T('elevation [m a.s.l.]')) + '</text>';
+    (data.breaks || []).forEach((k, ki) => { o += '<line x1="' + X(k.d) + '" x2="' + X(k.d) + '" y1="' + MT + '" y2="' + (MT + ph) + '" stroke="#009e99" stroke-width="1.4" stroke-dasharray="6 3"/><text x="' + (X(k.d) + 3) + '" y="' + (MT + 11) + '" font-size="10" font-weight="700" fill="#007a76">K' + (ki + 1) + ' ' + Math.round(k.az_before) + '&#176;&#8594;' + Math.round(k.az_after) + '&#176;</text>'; });
+    (data.marks || []).forEach(m => { o += '<circle cx="' + X(m.d) + '" cy="' + Y(m.z) + '" r="4" fill="#fff" stroke="#000" stroke-width="1.2"/><text x="' + (X(m.d) + 6) + '" y="' + (Y(m.z) - 5) + '" font-size="10" font-weight="700">' + svEsc(m.name) + '</text>'; });
     data.boreholes.forEach(b => { const x = X(b.d); let top = -Infinity, bot = Infinity;
       b.layers.forEach(l => { used.add(l[2]); top = Math.max(top, l[0]); bot = Math.min(bot, l[1]);
         o += '<rect x="' + (x - 4) + '" y="' + Y(l[0]) + '" width="8" height="' + Math.max(0.5, (l[0] - l[1]) * ys) + '" fill="' + colOf(l[2]) + '" stroke="#000" stroke-width="0.8"/>'; });
@@ -2371,19 +2554,15 @@ $('flcsv').onclick = () => {
   };
 })();
 function mlBuildGl(s) {                       // a translucent plane and its outline for a prepared section
-  const P = s.def.line.map(p => [p[0] - ORG[0], p[1] - ORG[1]]), z0 = bmin[2], z1 = bmax[2], fill = [], lines = [];
-  for (const g of secSegs(P)) {
-    const x0 = g.x, y0 = g.y, x1 = g.x + g.ux * g.len, y1 = g.y + g.uy * g.len;
-    fill.push(x0, y0, z0, x1, y1, z0, x1, y1, z1, x0, y0, z0, x1, y1, z1, x0, y0, z1);
-    lines.push(x0, y0, z0, x1, y1, z0, x1, y1, z0, x1, y1, z1, x1, y1, z1, x0, y0, z1, x0, y0, z1, x0, y0, z0);
-  }
-  s.gl = {fill: secVao(fill), line: secVao(lines)};
+  const P = s.def.line.map(p => [p[0] - ORG[0], p[1] - ORG[1]]), pg = secPlaneGeom(P, s.def.plane);
+  s.gl = {fill: secVao(pg.fill), line: secVao(pg.lines)};
 }
+const mlDrawn = s => s.vis && (!$('mlsolo').checked || s.id === secCur);
 function drawStoredSections() {
-  if (!secs.some(s => s.vis)) return;
+  if (!secs.some(mlDrawn)) return;
   gl.uniform1i(U.uMode, 2); gl.uniform1i(U.uClipAxis, -1);
   for (const s of secs) {
-    if (!s.vis) continue;
+    if (!mlDrawn(s)) continue;
     if (!s.gl) mlBuildGl(s);
     const c = hex(s.color), g = s.gl;
     if (g.fill) {
@@ -2399,7 +2578,7 @@ function drawStoredSections() {
 }
 function placeStoredLabels() {
   for (const s of secs) {
-    const el = s.lab, q = s.def.line[0], p = s.vis ? project([q[0] - ORG[0], q[1] - ORG[1], bmax[2]]) : null;
+    const el = s.lab, q = s.def.line[0], p = mlDrawn(s) ? project([q[0] - ORG[0], q[1] - ORG[1], bmax[2]]) : null;
     if (!p || p[0] < -40 || p[0] > W + 40 || p[1] < -20 || p[1] > H + 20) { el.style.display = 'none'; continue; }
     el.style.display = 'block'; el.style.left = p[0] + 'px'; el.style.top = (p[1] - 4) + 'px';
   }
@@ -2477,6 +2656,12 @@ $('mldl').onclick = () => {
   if (b.sections.length > MAX_SEND) { mlMsg(T('At most 100 sections can be sent at once.'), 'err'); return; }
   mlSave(b, 'sections.sections3d.json'); mlMsg(T('File saved. In QGIS: the 2D section tab, Load section from 3D viewer...'), 'ok');
 };
+function mlParsePlane(r, line) {
+  if (!r || typeof r !== 'object' || line.length !== 2) return null;
+  const dip = r.dip, zr = r.z_ref;
+  if (typeof dip !== 'number' || !isFinite(dip) || dip < 1 || dip >= 90) return null;
+  return {dip, side: r.side === 'right' ? -1 : 1, zref: typeof zr === 'number' && isFinite(zr) ? zr : bmax[2]};
+}
 function mlParseDef(d) {                      // a section of a file -> the stored form, or null
   if (!d || typeof d !== 'object' || !Array.isArray(d.line) || d.line.length < 2 || d.line.length > 200) return null;
   const line = [];
@@ -2487,7 +2672,7 @@ function mlParseDef(d) {                      // a section of a file -> the stor
   if (src && !src.length) src = null;
   return {name: typeof d.name === 'string' ? d.name.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 80) : '',
     def: {line, buffer: typeof d.buffer === 'number' && isFinite(d.buffer) && d.buffer >= 0 ? d.buffer : 50, source: src,
-      flt: d.include_faults !== false, map: d.add_line_to_map === true}};
+      flt: d.include_faults !== false, map: d.add_line_to_map === true, plane: mlParsePlane(d.plane, line)}};
 }
 $('mlimp').onclick = () => $('mlfile').click();
 $('mlfile').onchange = () => {
@@ -2620,7 +2805,7 @@ if (!traces.length) { ['bhsz', 'bhd', 'bhf', 'bhfocus', 'bhclear'].forEach(id =>
 const VIEW_KEEP = '__borehole_views__:';
 function camState() {
   return {az: cam.az, el: cam.el, dist: cam.dist, target: [cam.target[0], cam.target[1], cam.target[2] / st.zs], fov: cam.fov, ortho: cam.ortho,
-    zs: st.zs, clip: {axis: st.clipAxis, frac: st.clipFrac, flip: st.clipFlip}};
+    zs: st.zs, clip: {axis: st.clipAxis, frac: st.clipFrac, flip: st.clipFlip, az: st.clipAz, dip: st.clipDip}};
 }
 const fin = v => typeof v === 'number' && isFinite(v);
 function cleanState(r) {                           // a view from the storage / a file: every number is checked
@@ -2630,15 +2815,17 @@ function cleanState(r) {                           // a view from the storage / 
   const ax = fin(c.axis) ? Math.round(c.axis) : -1;
   return {az: r.az, el: Math.max(-1.55, Math.min(1.55, r.el)), dist: Math.min(r.dist, 1e12), target: r.target.map(v => Math.max(-1e12, Math.min(1e12, v))),
     fov: cam.fov, ortho: r.ortho === true, zs: Math.max(0.5, Math.min(30, r.zs)),
-    clip: {axis: ax >= 0 && ax <= 2 ? ax : -1, frac: fin(c.frac) ? Math.max(0, Math.min(1, c.frac)) : 0.5, flip: c.flip === true}};
+    clip: {axis: ax >= 0 && ax <= 3 ? ax : -1, frac: fin(c.frac) ? Math.max(0, Math.min(1, c.frac)) : 0.5, flip: c.flip === true,
+      az: fin(c.az) ? ((c.az % 360) + 360) % 360 : 90, dip: fin(c.dip) ? Math.max(1, Math.min(90, c.dip)) : 45}};
 }
 let anim = null;
 function syncCamUi() {
   $('zs').value = st.zs; $('zsv').textContent = st.zs + '×'; $('proj').value = cam.ortho ? 'o' : 'p';
-  $('cax').value = String(st.clipAxis); $('cpos').value = Math.round(st.clipFrac * 1000); $('cflip').checked = st.clipFlip; clipLabel();
+  $('cax').value = String(st.clipAxis); $('cpos').value = Math.round(st.clipFrac * 1000); $('cflip').checked = st.clipFlip;
+  $('caz').value = String(Math.round(st.clipAz * 10) / 10); $('cdip').value = String(Math.round(st.clipDip * 10) / 10); clipLabel();
 }
 function moveTo(s0, animate) {                      // s0 = a camState(); the section plane and the projection switch at once
-  st.clipAxis = s0.clip.axis; st.clipFrac = s0.clip.frac; st.clipFlip = s0.clip.flip; cam.ortho = s0.ortho;
+  st.clipAxis = s0.clip.axis; st.clipFrac = s0.clip.frac; st.clipFlip = s0.clip.flip; st.clipAz = s0.clip.az; st.clipDip = s0.clip.dip; cam.ortho = s0.ortho;
   const from = camState();
   if (animate && $('vanim').checked) {
     let da = s0.az - from.az; da = ((da + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;

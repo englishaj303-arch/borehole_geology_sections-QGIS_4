@@ -58,7 +58,8 @@ def analyse(boreholes, warnings=(), stratigraphy=True, sequence=None):
         for name, depth, upper, lower in strat_sequence.find_conflicts(boreholes, sequence):
             findings.append(("strat_order", name, f"{upper} lies above {lower} at {depth:g} m"))
     for w in warnings:
-        if not any(m in str(w) for m in _COVERED):
+        low = str(w).lower()                             # 0.32.5: the wording may change its case
+        if not any(m in low for m in _COVERED):
             findings.append(("loader", "", str(w)))
     counts = {k: 0 for k, _t in CATEGORIES}
     for key, _b, _t in findings:

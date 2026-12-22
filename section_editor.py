@@ -18,6 +18,10 @@ The edits (edits.SectionEdits) are kept apart from the geometry: the section is 
 the data and the edits after every change, so a Regenerate keeps them.
 """
 
+import contextlib
+import os
+import tempfile
+
 from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtGui import QColor, QKeySequence, QPainterPath, QPen, QPolygonF, QShortcut
 from qgis.PyQt.QtCore import QPointF, QTimer
@@ -27,10 +31,6 @@ from qgis.PyQt.QtWidgets import (
     QGroupBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QToolButton,
     QVBoxLayout,
 )
-
-import contextlib
-import os
-import tempfile
 
 from . import core
 from .i18n import tr
@@ -188,8 +188,8 @@ class SectionEditor(QGroupBox):
 
     def _d_z(self, x, y):
         g = self.geo
-        d = x / g["kx"] + g["d0"]
-        z = g["zmax"] - y / g["ky"]
+        d = x / (g.get("kx") or 1.0) + g.get("d0", 0.0)      # 0.32.5: an incomplete geo does not raise
+        z = g.get("zmax", 0.0) - y / (g.get("ky") or 1.0)
         terr = g.get("terr")
         if terr is not None:                    # 0.32.0: with a DEM the drawing is moved by the relief
             z -= terr(d)
