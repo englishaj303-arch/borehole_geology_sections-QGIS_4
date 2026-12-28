@@ -22,18 +22,18 @@ import contextlib
 import os
 import tempfile
 
-from qgis.PyQt.QtCore import Qt
+from qgis.PyQt.QtCore import QPointF, Qt, QTimer
 from qgis.PyQt.QtGui import QColor, QKeySequence, QPainterPath, QPen, QPolygonF, QShortcut
-from qgis.PyQt.QtCore import QPointF, QTimer
 from qgis.PyQt.QtWidgets import (
     QAbstractButton, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-    QDoubleSpinBox, QFileDialog, QFormLayout, QGraphicsPathItem, QGraphicsView, QGridLayout,
+    QDoubleSpinBox, QFormLayout, QGraphicsPathItem, QGraphicsView, QGridLayout,
     QGroupBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QToolButton,
     QVBoxLayout,
 )
 
 from . import core
 from .i18n import tr
+from .qt_i18n import FileDialog as QFileDialog
 from .qt_i18n import MessageBox as QMessageBox
 from .qt_i18n import retranslate
 from . import edits as _edits

@@ -12,11 +12,14 @@ import posixpath
 import re
 import stat
 import zipfile
+import zlib
 
 try:                                    # the hardened parser when it is installed (optional)
     from defusedxml import ElementTree as ET
 except ImportError:                     # the standard one: DOCTYPE / ENTITY are refused in _read_part
     import xml.etree.ElementTree as ET  # noqa: S405  # nosec B405 - parts are checked in _read_part
+
+from .utils import nonblocking_opener
 
 EXTENSIONS = (".xlsx", ".xlsm")
 MAX_PACKED = 100 * 1024 * 1024          # the file itself
@@ -45,7 +48,7 @@ def _col_index(letters):
 
 def _open(path):
     try:
-        fh = open(path, "rb")
+        fh = open(path, "rb", opener=nonblocking_opener)
     except OSError as e:
         raise ValueError(f"Cannot read the file ({e.strerror or e}): {path}") from e
     with fh:
@@ -57,7 +60,7 @@ def _open(path):
         data = fh.read(MAX_PACKED + 1)
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
-    except zipfile.BadZipFile as e:
+    except (zipfile.BadZipFile, NotImplementedError, OSError) as e:
         raise ValueError(f"Not an Excel workbook (.xlsx): {path}") from e
     infos = zf.infolist()
     if len(infos) > MAX_PARTS or any(i.file_size > MAX_PART for i in infos):
@@ -72,6 +75,9 @@ def _read_part(zf, name):
             raw = fh.read(MAX_PART + 1)
     except KeyError as e:
         raise ValueError(f"The workbook has no part {name}.") from e
+    # damaged, encrypted or packed in an unknown way (0.33.1)
+    except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError, OSError) as e:
+        raise ValueError("The workbook is too large or damaged.") from e
     if len(raw) > MAX_PART:
         raise ValueError("The workbook is too large or damaged.")
     _refuse_unsafe_xml(raw)
@@ -98,12 +104,18 @@ def _refuse_unsafe_xml(raw):
 
 def _fromstring(raw):
     """The root element of an XML part that passed _refuse_unsafe_xml (defusedxml when it is installed)."""
-    return ET.fromstring(raw)  # nosec B314  # noqa: S314 - DOCTYPE / ENTITY refused, encoding checked (see above)
+    try:
+        return ET.fromstring(raw)  # nosec B314  # noqa: S314 - DOCTYPE / ENTITY refused, encoding checked (see above)
+    except ET.ParseError as e:
+        raise ValueError("The workbook is too large or damaged.") from e
 
 
 def _iterparse(raw):
     """The 'end' events of an XML part that passed _refuse_unsafe_xml (defusedxml when it is installed)."""
-    return ET.iterparse(io.BytesIO(raw), events=("end",))  # nosec B314  # noqa: S314 - see _fromstring
+    try:
+        yield from ET.iterparse(io.BytesIO(raw), events=("end",))  # nosec B314  # noqa: S314 - see _fromstring
+    except ET.ParseError as e:
+        raise ValueError("The workbook is too large or damaged.") from e
 
 
 def _sheets(zf):

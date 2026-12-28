@@ -488,7 +488,7 @@ def check_model(models, tol=TOL, gap_max=GAP_MAX, progress=None, pairs=True, max
     "items": [{"group", "index", "litho", "problems": [(severity, text)]}] (at most MAX_ITEMS),
     "overlaps": [{"a", "b", "vertices", "depth"}], "gaps": [{"a", "b", "pairs", "distance"}],
     "skipped_overlap_tests", "engine", "seconds"}; a and b are "group #index (litho)"."""
-    t0 = time.time()
+    t0 = time.monotonic()
     flat = [(g, i, faces, lit) for g, sol in models.items() for i, (faces, lit) in enumerate(sol)]
     total = len(flat)
     counts = {"open_edges": 0, "nonmanifold_edges": 0, "flipped_edges": 0, "degenerate_faces": 0,
@@ -514,7 +514,7 @@ def check_model(models, tol=TOL, gap_max=GAP_MAX, progress=None, pairs=True, max
         if pairs:
             prepared.append(_Prepared(faces, lit, g, i, tol))
     overlaps, gaps, skipped = [], [], 0
-    if pairs and len(prepared) > 1 and max_seconds is not None and time.time() - t0 >= max_seconds:
+    if pairs and len(prepared) > 1 and max_seconds is not None and time.monotonic() - t0 >= max_seconds:
         # the time is over before the pairs: none of them is tested, and the report says so
         skipped = sum(1 for _ in _box_pairs([p.box for p in prepared], max(OVERLAP_MIN, 5 * tol)))
     elif pairs and len(prepared) > 1:
@@ -527,7 +527,7 @@ def check_model(models, tol=TOL, gap_max=GAP_MAX, progress=None, pairs=True, max
                 gaps.append({"a": label[i], "b": label[j], "pairs": cnt, "distance": dmin})
         tested = 0
         for i, j in _box_pairs([p.box for p in prepared], max(OVERLAP_MIN, 5 * tol)):
-            if tested >= MAX_OVERLAP_TESTS or (max_seconds is not None and time.time() - t0 > max_seconds):
+            if tested >= MAX_OVERLAP_TESTS or (max_seconds is not None and time.monotonic() - t0 > max_seconds):
                 skipped += 1
                 continue
             tested += 1
@@ -539,7 +539,7 @@ def check_model(models, tol=TOL, gap_max=GAP_MAX, progress=None, pairs=True, max
     return {"solids": total, "faces": nfaces, "closed": closed, "problem_solids": errors + warnings,
             "errors": errors, "warnings": warnings, "counts": counts, "items": items, "overlaps": overlaps,
             "gaps": gaps, "skipped_overlap_tests": skipped, "engine": deps.engine_label(),
-            "seconds": time.time() - t0}
+            "seconds": time.monotonic() - t0}
 
 
 def report_ok(rep):

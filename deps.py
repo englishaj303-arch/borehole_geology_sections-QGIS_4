@@ -27,8 +27,10 @@ LIBS = {
     "matplotlib": ("Matplotlib", "not used yet (reserved for charts)", 0, False),
 }
 ORDER = tuple(LIBS)
+# libraries built on another one: switching that one off (or its failure) switches them off too (0.33.0)
+REQUIRES = {"scipy": ("numpy",), "shapely": ("numpy",), "trimesh": ("numpy",)}
 
-_STATE = {"enabled": True, "log": None, "mods": {}, "tried": set(), "failed": {}}
+_STATE = {"enabled": True, "log": None, "mods": {}, "tried": set(), "failed": {}, "off": set()}
 
 
 def set_logger(func):
@@ -46,6 +48,37 @@ def is_enabled():
     return _STATE["enabled"]
 
 
+def set_library_enabled(key, flag):
+    """Switch one library on or off (the check box in the table of the Settings tab)."""
+    if key not in LIBS:
+        return
+    if flag:
+        _STATE["off"].discard(key)
+        _STATE["failed"].pop(key, None)         # the user asks again: try again
+    else:
+        _STATE["off"].add(key)
+
+
+def set_disabled(keys):
+    """The libraries switched off one by one; unknown names are ignored."""
+    _STATE["off"] = {k for k in keys if k in LIBS}
+
+
+def disabled():
+    return tuple(k for k in ORDER if k in _STATE["off"])
+
+
+def blocked_by(key):
+    """The required library that is switched off or has failed, or ''."""
+    return next((r for r in REQUIRES.get(key, ()) if r in _STATE["off"] or r in _STATE["failed"]), "")
+
+
+def allowed(key):
+    """True when nothing forbids the library: all switched on, its own switch, and what it is built on."""
+    return (_STATE["enabled"] and key not in _STATE["off"] and key not in _STATE["failed"]
+            and not blocked_by(key))
+
+
 def _spec(key):
     try:
         return importlib.util.find_spec(key) is not None
@@ -58,7 +91,7 @@ def version(key):
     if _metadata is None:
         return ""
     try:
-        return _metadata.version(key)
+        return _metadata.version(key) or ""     # a broken dist-info may give None
     except Exception:            # noqa: BLE001 - PackageNotFoundError and a damaged metadata folder alike
         return ""
 
@@ -83,7 +116,7 @@ def available(key):
 
 def get(key):
     """The module when it is installed, switched on and has not failed, else None (-> the caller runs pure Python)."""
-    if key not in LIBS or not _STATE["enabled"] or key in _STATE["failed"]:
+    if key not in LIBS or not allowed(key):
         return None
     if key not in _STATE["tried"]:
         _STATE["tried"].add(key)
@@ -143,7 +176,7 @@ def mode(key):
         return "missing"
     if not LIBS[key][3]:
         return "unused"
-    if not _STATE["enabled"] or key in _STATE["failed"]:
+    if not allowed(key):
         return "fallback"
     if key in _STATE["tried"] and _STATE["mods"].get(key) is None:
         return "fallback"                      # tried to import it and could not
@@ -163,12 +196,15 @@ def status():
                 note = f"version {need} or newer is needed - pure Python is used"
         elif key in _STATE["failed"]:
             note = "switched off after an error: " + _STATE["failed"][key]
-        elif not _STATE["enabled"] and used:
+        elif used and (not _STATE["enabled"] or key in _STATE["off"]):
             note = "switched off in the settings - pure Python is used"
+        elif used and blocked_by(key):
+            note = "switched off because it needs NumPy - pure Python is used"
         elif m == "fallback":
             note = "installed but it could not be imported - pure Python is used"
         out.append({"key": key, "name": name, "version": version(key), "available": available(key),
-                    "mode": m, "purpose": purpose, "note": note})
+                    "mode": m, "purpose": purpose, "note": note,
+                    "used": used, "on": key not in _STATE["off"], "blocked_by": blocked_by(key)})
     return out
 
 
@@ -176,7 +212,7 @@ def engine_label():
     """Short text for the message log / the dialog."""
     if "numpy" in _STATE["failed"]:
         return "pure Python (NumPy failed, see the log)"
-    if not _STATE["enabled"]:
+    if not _STATE["enabled"] or "numpy" in _STATE["off"]:
         return "pure Python (NumPy switched off)"
     np = get("numpy")
     if np is None:

@@ -176,9 +176,13 @@ def triangulate_face(ring, verts):
             return []
         return [tuple(ring)]
 
+    # relative to the first corner: with map coordinates of millions of metres the normal (Newell) and the ear
+    # test lose the small faces in rounding (0.33.1; triangles were missing in the OBJ / DXF export)
+    ox, oy, oz = (verts[3 * ring[0] + t] for t in range(3))
+
     def xyz(k):
         j = 3 * ring[k]
-        return verts[j], verts[j + 1], verts[j + 2]
+        return verts[j] - ox, verts[j + 1] - oy, verts[j + 2] - oz
 
     if n == 4:                                  # quad: split along the shorter VALID diagonal
         p = [xyz(k) for k in range(4)]
@@ -667,15 +671,41 @@ def _edges_note(edge_mode, edges, nfaces, bundle):
     return f"{head} {tail}"
 
 
+MAX_COLUMN_SEGMENTS = 100000
+
+
+def _column_tables(columns):
+    """(tables, intervals) of the coloured borehole columns: the index of every lithology / unit and what the page
+    needs ({} and no intervals without columns)."""
+    if not columns or not columns.get("intervals"):
+        return {"li": {}, "ui": {}, "scene": {}}, {}
+    intervals = columns["intervals"]
+    lithos = sorted({str(iv[2]) for segs in intervals.values() for iv in segs})
+    present = {iv[3] for segs in intervals.values() for iv in segs if iv[3]}
+    units = [u for u in columns.get("units", ()) if u in present]
+    units += sorted(present - set(units))
+
+    def table(names, colours):
+        return [[str(n), _hex(colours[n]) if n in colours else "#9a9a9a"] for n in names]
+    mode = columns.get("mode")
+    return ({"li": {n: i for i, n in enumerate(lithos)}, "ui": {u: i for i, u in enumerate(units)},
+             "scene": {"mode": mode if mode in ("none", "litho", "strat") else "none",
+                       "litho": table(lithos, columns.get("litho") or {}),
+                       "strat": table(units, columns.get("strat") or {})}}, intervals)
+
+
 def build_scene(models, colors, boreholes=None, title="3D model", edges=True,
                 progress=None, textures=None, defaults=None, smooth=True, i18n=None, hidden=None,
-                i18n_cs=None, lang="en", strat=None):
+                i18n_cs=None, lang="en", strat=None, columns=None):
     """models: [(group name, [(faces, litho)])] with faces = rings of (x, y, z) map coordinates.
     colors: litho -> QColor / '#rrggbb'.  boreholes: core.Borehole objects (traces + labels).
     textures: {litho: (pattern code, PNG bytes of a square tile - black pattern on a transparent
     background, aspect = tile width / height)} for the lithology textures of the viewer.
     defaults: start values of the viewer's controls (see VIEWER_DEFAULTS); smooth: export the smoothed
     normals of the curved surfaces (Shading: Smooth in the viewer).
+    columns (0.33.1): {"mode": "none" | "litho" | "strat", "intervals": {borehole name: [(top, bottom, litho,
+    unit)]}, "litho": {name: colour}, "strat": {unit: colour}, "units": [units, youngest first]} - the coloured
+    borehole columns; with them `models` may be empty (only the boreholes are shown).
     Returns a JSON-able dict."""
     xs0 = ys0 = math.inf
     xs1 = ys1 = -math.inf
@@ -741,8 +771,10 @@ def build_scene(models, colors, boreholes=None, title="3D model", edges=True,
                            "unit": _b64(outline) if len(outline) else "",
                            "nrm": _b64(nrm) if nrm is not None else "",
                            "ntri": len(tri) // 3})
-    if not meshes:
+    col, intervals = _column_tables(columns)
+    if not meshes and not any(intervals.get(b.name) for b in bhs):
         raise ValueError("The model has no faces to show.")
+    seg_total = 0
 
     traces = []
     for b in bhs:
@@ -752,8 +784,23 @@ def build_scene(models, colors, boreholes=None, title="3D model", edges=True,
             x, y, z = b.point_at(b.depth * k / n)
             pts += [round(x - ox, 3), round(y - oy, 3), round(z, 3)]
         traces.append({"name": str(b.name), "pts": pts, "depth": round(b.depth, 2)})
-        zmin = min(zmin, pts[-1])
-        zmax = max(zmax, pts[2])
+        low, high = pts[-1], pts[2]
+        segs = []
+        for top, bottom, litho, unit in intervals.get(b.name, ()):
+            x1, y1, z1 = b.point_at(top)
+            x2, y2, z2 = b.point_at(bottom)
+            segs.append([round(x1 - ox, 3), round(y1 - oy, 3), round(z1, 3),
+                         round(x2 - ox, 3), round(y2 - oy, 3), round(z2, 3),
+                         col["li"][litho], col["ui"].get(unit, -1)])
+            low, high = min(low, z2), max(high, z1)
+        if segs:
+            traces[-1]["seg"] = segs
+            seg_total += len(segs)
+            if seg_total > MAX_COLUMN_SEGMENTS:
+                raise ValueError(f"Too many layers for coloured borehole columns (more than {MAX_COLUMN_SEGMENTS}) "
+                                 "- show fewer boreholes.")
+        zmin = low if zmin is None else min(zmin, low)
+        zmax = high if zmax is None else max(zmax, high)
     tex, litho_tex = [], {}
     used = {m["litho"] for m in meshes}
     for lit, (code, png, asp) in sorted((textures or {}).items(), key=lambda kv: str(kv[0])):
@@ -771,6 +818,7 @@ def build_scene(models, colors, boreholes=None, title="3D model", edges=True,
         "colors": {str(k): _hex(v) for k, v in colors.items()},
         "meshes": meshes,
         "boreholes": traces,
+        "columns": col["scene"],
         "edges": bool(want_edges),
         "edges_on": bool(want_edges),
         "edge_kinds": "all" if edge_mode is True else ("unit" if edge_mode == "unit" else ""),
@@ -823,7 +871,7 @@ def render_html(scene, bridge=None):
 
 # ------------------------------------------------- 2D section requested in the viewer (0.29.0)
 SECTION_SCHEMA = "borehole_sections.section3d"
-SECTION_VERSION = 1
+SECTION_VERSION = 2          # 2 (0.32.1): the optional "plane" (an inclined section plane)
 SECTION_FILE_SUFFIX = ".section3d.json"
 MAX_SECTION_BYTES = 5 * 1024 * 1024
 _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
@@ -861,6 +909,24 @@ def _colour(v, what):
     return v[:7].lower()
 
 
+def _plane(raw, npoints):
+    """The optional inclined plane of a section definition: None (vertical) or {"dip", "side": 1 | -1, "z_ref"}."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("plane must be an object.")
+    dip = _num(raw.get("dip", 90.0), "plane dip", 1.0, 90.0)
+    if dip >= 90.0 - 1e-9:
+        return None                                    # a vertical plane is the usual section
+    if npoints != 2:
+        raise ValueError("An inclined plane needs a straight line of two points.")
+    side = raw.get("side", "left")
+    if side not in ("left", "right"):
+        raise ValueError("plane side must be 'left' or 'right'.")
+    zr = raw.get("z_ref")
+    return {"dip": dip, "side": 1 if side == "left" else -1, "z_ref": None if zr is None else _num(zr, "plane z_ref")}
+
+
 def validate_section_request(obj):
     """The definition of a 2D section sent by the viewer (JSON) checked and cleaned; ValueError with a clear
     message when it is not usable.  Nothing in it is trusted: the file / the request comes from outside.
@@ -869,7 +935,10 @@ def validate_section_request(obj):
     coordinates of the working CRS of the model), "buffer": metres (corridor of the boreholes), "source": name(s) of
     the model group(s) or null (all), "include_faults": bool, "faults": [{"name", "color", "corners": [[x, y, z] x4],
     "dip", "dip_direction"}], "lithologies": {"colors": {name: "#rrggbb"}, "hidden": [name]},
-    "vertical_scale": 0.5 - 30 or null, "add_line_to_map": bool}"""
+    "vertical_scale": 0.5 - 30 or null, "add_line_to_map": bool,
+    "plane": {"dip": 1 - 90 degrees, "side": "left" | "right", "z_ref": elevation of the line or null} (version 2,
+    optional: an inclined plane through the line, which must then be straight; without it or with dip 90 the plane
+    is vertical)}"""
     if not isinstance(obj, dict):
         raise ValueError("The section definition must be a JSON object.")
     if obj.get("schema") != SECTION_SCHEMA:
@@ -898,6 +967,7 @@ def validate_section_request(obj):
     }
     vs = obj.get("vertical_scale")
     out["vertical_scale"] = None if vs is None else _num(vs, "vertical_scale", 0.0, 30.0)
+    out["plane"] = _plane(obj.get("plane"), len(pts))
     faults = obj.get("faults")
     faults = [] if faults is None else faults
     if not isinstance(faults, list) or len(faults) > 100:
@@ -928,7 +998,7 @@ def validate_section_request(obj):
     return out
 
 
-def preview_payload(cut, boreholes):
+def preview_payload(cut, boreholes, marks=None):
     """The answer of the bridge to a preview request (0.30.4): the polygons of the cut {"ring": [[d, z]], "lit"},
     the length and the elevation range, and the boreholes [{"name", "d", "layers": [[z_top, z_bottom, lit]]}] (d =
     distance along the line).  Raises ValueError when the cut is too big for the viewer."""
@@ -947,8 +1017,15 @@ def preview_payload(cut, boreholes):
         bhs.append({"name": str(b["name"])[:80], "d": round(b["d"], 2), "layers": lay})
     if not zs:
         raise ValueError("The plane does not cut the model: nothing to show.")
+    brk = [{"d": round(b["d"], 2), "turn": round(b["turn"], 1), "az_before": round(b["az_before"], 1),
+            "az_after": round(b["az_after"], 1)} for b in (cut.get("breaks") or [])[:200]]
+    pts = [{"name": str(m["name"])[:80], "d": round(m["d"], 2), "z": round(m["z"], 2)} for m in (marks or [])[:500]]
+    zs.extend(m["z"] for m in pts)
+    fr = cut.get("plane")
+    plane = None if not fr else {"dip": round(fr["dip"], 1), "dip_direction": round(fr["dip_direction"], 1),
+                                 "z_ref": round(fr["z_ref"], 2)}
     return {"length": round(float(cut["length"]), 2), "zmin": min(zs), "zmax": max(zs), "polys": polys,
-            "boreholes": bhs, "open": int(cut.get("open", 0))}
+            "boreholes": bhs, "open": int(cut.get("open", 0)), "breaks": brk, "marks": pts, "plane": plane}
 
 
 def _read_regular(path, limit, too_large):

@@ -7,7 +7,7 @@ from qgis.PyQt.QtSvg import QSvgGenerator
 from qgis.PyQt.QtWidgets import (
     QDialog, QDialogButtonBox, QVBoxLayout, QHBoxLayout, QGridLayout, QTabWidget, QWidget, QGroupBox, QFormLayout,
     QComboBox, QCheckBox, QPushButton, QLabel, QPlainTextEdit, QTableWidget,
-    QTableWidgetItem, QHeaderView, QDoubleSpinBox, QGraphicsView, QFileDialog,
+    QTableWidgetItem, QHeaderView, QDoubleSpinBox, QGraphicsView,
     QSplitter, QSpinBox, QScrollArea, QFrame, QAbstractItemView, QListWidget, QListWidgetItem,
     QApplication, QInputDialog, QLineEdit, QListView, QProgressDialog,
     QGraphicsRectItem, QGraphicsSimpleTextItem, QColorDialog, QSlider, QToolButton, QSizePolicy,
@@ -27,16 +27,18 @@ import configparser
 import contextlib
 import os
 import math
-import re
 import stat
 import time
 from dataclasses import replace
 
-from . import (accel, config, core, deps, export3d, i18n, intrusions, logs, meshcheck, model3d, patterns, quality,
-               section_labels,
+from . import (accel, columns, config, core, deps, export3d, i18n, i18n_cs, intrusions, logs, meshcheck, model3d,
+               patterns,
+               quality, section_labels, sectionset,
                settings, strat_sequence, terrain, utils, xlsx, viewer3d, viewer3d_window)
 from .i18n import tr
-from .qt_i18n import EN_ROLE, MessageBox as QMessageBox, english_text, find_english, retranslate
+from .qt_i18n import EN_ROLE, english_text, find_english, retranslate
+from .qt_i18n import FileDialog as QFileDialog
+from .qt_i18n import MessageBox as QMessageBox
 from . import edits as _edits
 from .section_editor import SectionEditor
 
@@ -629,7 +631,7 @@ class ExtFaultPanel(QGroupBox):
         lay.addWidget(QLabel("Fault lines of the 3D viewer (press 'Regenerate section' to apply):"))
         n = len(self.orig)
         self.tbl = QTableWidget(n, 4)
-        self.tbl.setHorizontalHeaderLabels(["Show", "Name", "Apparent dip [deg]", "Move [m]"])
+        self.tbl.setHorizontalHeaderLabels([tr(t) for t in ("Show", "Name", "Apparent dip [deg]", "Move [m]")])
         self.tbl.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.rows = []
         for k, f in enumerate(self.orig):
@@ -694,7 +696,7 @@ class SectionViewer(QDialog):
         boreholes in the corridor.  style = the dict the build function reads (print scale, labels, legend),
         ext = the section of the 3D model (its fault lines and source of polygons are edited)."""
         super().__init__(parent)
-        self.setWindowTitle(title)
+        self.setWindowTitle(tr(title))
         self.setWindowFlag(Qt.WindowType.WindowMinimizeButtonHint, True)
         editable = proj is not None and rebuild is not None and (len(proj) > 1 or from_3d)
         # the window with the editing panel is wider: the panel needs ~620 px, the section
@@ -1036,18 +1038,13 @@ class SectionViewer(QDialog):
             for it in geo.get("strat_items", []):
                 it.setVisible(self._strat0)
             return
-        for it in geo.get("strat_items", []):
-            it.setVisible(self.chk_v_strat.isChecked())
-        for it in geo.get("terrain_items", []):
-            it.setVisible(self.chk_v_ground.isChecked())
-        for it in geo.get("hatch_items", []):
-            it.setVisible(self.chk_v_hatch.isChecked())
-        if getattr(self, "chk_v_ties", None) is not None:
-            for it in geo.get("tie_items", []):
-                it.setVisible(self.chk_v_ties.isChecked())
-        if getattr(self, "chk_v_breaks", None) is not None:
-            for it in geo.get("break_items", []):
-                it.setVisible(self.chk_v_breaks.isChecked())
+        _show_section_groups(self.scene, self.visible_groups())
+
+    def visible_groups(self):
+        """The check boxes of the box 'Display' as {group: shown} (only of a window with the side panel)."""
+        boxes = {"strat": self.chk_v_strat, "ground": self.chk_v_ground, "hatch": self.chk_v_hatch,
+                 "ties": getattr(self, "chk_v_ties", None), "breaks": getattr(self, "chk_v_breaks", None)}
+        return {k: c.isChecked() for k, c in boxes.items() if c is not None}
 
     # ---- settings of this section kept in the QGIS project (0.29.2)
     def _section_settings(self):
@@ -1125,10 +1122,10 @@ class SectionViewer(QDialog):
             self.editor.mark_stale()
         if self.btn_regen is not None:
             self.btn_regen.setEnabled(False)
-            self.btn_regen.setToolTip("The data were loaded again after this section was drawn. "
-                                      "Draw the section again to use the new data.")
-            self.btn_regen.setText("Regenerate section (data reloaded - draw the section again)")
-        self.setWindowTitle(self.windowTitle() + " [old data]")
+            self.btn_regen.setToolTip(tr("The data were loaded again after this section was drawn. "
+                                         "Draw the section again to use the new data."))
+            self.btn_regen.setText(tr("Regenerate section (data reloaded - draw the section again)"))
+        self.setWindowTitle(self.windowTitle() + tr(" [old data]"))
 
     def regenerate(self, keep_view=False, quiet=False, fit_width=False):
         """Build the section again (faults of the panel + the edits of the editing tools).
@@ -1155,19 +1152,21 @@ class SectionViewer(QDialog):
         old = self.scene
         view_tr = self.view.transform()
         centre = self.view.mapToScene(self.view.viewport().rect().center())
-        rect = old.sceneRect()
+        base = getattr(self, "_sheet_base", None)      # without the frame of the paper sheet (0.32.7)
+        rect = old.sceneRect() if base is None else base
         self.scene = scene
         self.view.setScene(scene)
         if keep_view and not fit_width:
             scene.setSceneRect(rect.united(scene.sceneRect()))
-            self.view.setTransform(view_tr)
-            self.view.centerOn(centre)
         old.deleteLater()
         self._apply_visibility()
         if self.style_panel is not None:
             self.style_panel.update_info(scene)
             self._sheet_items, self._sheet_base = [], None       # they belonged to the old scene
             self._update_sheet()
+        if keep_view and not fit_width:                # after the sheet: the view may look at its frame
+            self.view.setTransform(view_tr)
+            self.view.centerOn(centre)
         if not keep_view:
             self.fit()
         elif fit_width:
@@ -1412,22 +1411,6 @@ def _scene_size_ok(scene):
     return math.isfinite(r.width()) and math.isfinite(r.height()) and r.width() > 0 and r.height() > 0
 
 
-def _safe_file_name(name):
-    """A file name made of the letters, digits, spaces and . _ - of `name` (the rest becomes _)."""
-    base = re.sub(r"[^\w\-. ]+", "_", str(name)).strip(" ._")[:80]
-    return base or "section"
-
-
-def _free_path(folder, base, ext):
-    """folder/base.ext, or folder/base_2.ext ... when the file exists (an export never overwrites a file)."""
-    path = os.path.join(folder, f"{base}.{ext}")
-    n = 1
-    while os.path.exists(path):
-        n += 1
-        path = os.path.join(folder, f"{base}_{n}.{ext}")
-    return path
-
-
 def write_scene_png(scene, path, scale=2.0):
     """The scene as a PNG image; None when it worked, else the problem as a text."""
     if not _scene_size_ok(scene):
@@ -1521,10 +1504,101 @@ def write_scene_pdf(scene, path):
     return None
 
 
+SECTION_GROUPS = {"strat": "strat_items", "ground": "terrain_items", "hatch": "hatch_items",
+                  "ties": "tie_items", "breaks": "break_items"}
+
+
+def _show_section_groups(scene, visible):
+    """Show / hide the groups of a section drawing: visible = {key of SECTION_GROUPS: bool}."""
+    geo = getattr(scene, "geo", None) or {}
+    for key, on in visible.items():
+        for it in geo.get(SECTION_GROUPS[key], []):
+            it.setVisible(on)
+
+
+class SectionSetPanel(QWidget):
+    """The overview of the prepared sections (a table), their export as one set and their removal."""
+    KINDS = {sectionset.STRAIGHT: "Straight", sectionset.BROKEN: "Broken", sectionset.INCLINED: "Inclined"}
+    SOURCES = {sectionset.FROM_MAP: "Map line", sectionset.FROM_3D: "3D viewer"}
+    HEADS = ("No.", "Name", "Type", "Source", "Length (m)", "Boreholes", "State")
+
+    def __init__(self, sections, export, parent=None):
+        super().__init__(parent)
+        self.sections = sections
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.lbl = QLabel("")
+        self.lbl.setWordWrap(True)
+        lay.addWidget(self.lbl)
+        self.tbl = QTableWidget(0, len(self.HEADS))
+        self.tbl.setHorizontalHeaderLabels([tr(h) for h in self.HEADS])
+        self.tbl.verticalHeader().setVisible(False)
+        self.tbl.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        hh = self.tbl.horizontalHeader()
+        hh.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        hh.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.tbl.setMinimumHeight(180)
+        self.tbl.setToolTip("The sections made in this session. Double click a name to change it.")
+        self.tbl.itemChanged.connect(self._renamed)
+        lay.addWidget(self.tbl)
+        row = QHBoxLayout()
+        self.btn_export = QPushButton("Export the whole set...")
+        self.btn_export.clicked.connect(export)
+        self.btn_remove = QPushButton("Remove selected")
+        self.btn_remove.clicked.connect(self.remove_selected)
+        self.btn_clear = QPushButton("Clear the overview")
+        self.btn_clear.clicked.connect(self.clear)
+        for b in (self.btn_export, self.btn_remove, self.btn_clear):
+            row.addWidget(b)
+        row.addStretch()
+        lay.addLayout(row)
+        self.refresh()
+
+    def refresh(self):
+        entries = self.sections.entries
+        self.tbl.blockSignals(True)
+        self.tbl.setRowCount(len(entries))
+        for r, e in enumerate(entries):
+            kind = tr(self.KINDS[e.kind]) + (f" ({e.kinks})" if e.kinks else "")
+            cells = (str(r + 1), e.name, kind, tr(self.SOURCES[e.source]), f"{e.length:.1f}", str(e.boreholes),
+                     tr("Old data") if e.stale else tr("Ready"))
+            for c, txt in enumerate(cells):
+                it = QTableWidgetItem(txt)
+                if c != 1:
+                    it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                self.tbl.setItem(r, c, it)
+        self.tbl.blockSignals(False)
+        n = self.sections.counts()
+        total = sum(e.length for e in entries)
+        self.lbl.setText(tr(f"Sections: {len(entries)} (straight {n[sectionset.STRAIGHT]}, broken "
+                            f"{n[sectionset.BROKEN]}, inclined {n[sectionset.INCLINED]}), total length "
+                            f"{total:.1f} m") if entries else
+                         tr("No section is prepared yet. Every section made from a map line or received from "
+                            "the 3D viewer is listed here."))
+        for b in (self.btn_export, self.btn_remove, self.btn_clear):
+            b.setEnabled(bool(entries))
+
+    def _renamed(self, item):
+        if item.column() == 1 and item.row() < len(self.sections):
+            entry = self.sections.entries[item.row()]
+            if item.text().strip():
+                entry.name = item.text().strip()
+            else:
+                self.refresh()
+
+    def remove_selected(self):
+        self.sections.remove({i.row() for i in self.tbl.selectedIndexes()})
+        self.refresh()
+
+    def clear(self):
+        self.sections.clear()
+        self.refresh()
+
+
 class BatchExportDialog(QDialog):
     """Folder and formats of the batch export of the sections made in the 3D viewer."""
 
-    def __init__(self, parent, count):
+    def __init__(self, parent, count, prefix="Section"):
         super().__init__(parent)
         self.setWindowTitle("Export the sections")
         lay = QVBoxLayout(self)
@@ -1538,6 +1612,14 @@ class BatchExportDialog(QDialog):
         row.addWidget(self.ed_folder, 1)
         row.addWidget(b)
         lay.addLayout(row)
+        nr = QHBoxLayout()
+        nr.addWidget(QLabel("Name of the set:"))
+        self.ed_prefix = QLineEdit(prefix)
+        nr.addWidget(self.ed_prefix, 1)
+        lay.addLayout(nr)
+        hint = QLabel("File names: set_number_section_type (type: straight, broken, inclined).")
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
         self.chk = {}
         fr = QHBoxLayout()
         for key, on in (("png", True), ("svg", False), ("pdf", False)):
@@ -1585,7 +1667,7 @@ class BatchExportDialog(QDialog):
         self.accept()
 
     def result_options(self):
-        return {"folder": self.ed_folder.text().strip(),
+        return {"folder": self.ed_folder.text().strip(), "prefix": self.ed_prefix.text().strip(),
                 "formats": [k for k, c in self.chk.items() if c.isChecked()],
                 "scale": float(self.cb_scale.currentIndex() + 1)}
 
@@ -1665,7 +1747,16 @@ class LogViewer(SectionViewer):
         except Exception as e:
             QMessageBox.warning(self, "Layers table", f"Could not write the file:\n{e}")
 
-    def regenerate(self, keep_view=False, quiet=False):
+    def mark_stale(self):
+        """The data were loaded again: the log keeps the old boreholes, so Regenerate is switched off."""
+        if self.btn_regen is not None:
+            self.btn_regen.setEnabled(False)
+            self.btn_regen.setToolTip(tr("The data were loaded again after this log was drawn. "
+                                         "Create it again to use the new data."))
+            self.btn_regen.setText(tr("Regenerate (data reloaded - create the log again)"))
+        self.setWindowTitle(self.windowTitle() + tr(" [old data]"))
+
+    def regenerate(self, keep_view=False, quiet=False, fit_width=False):
         """The inherited section rebuild does not apply here: the Regenerate button redraws the log."""
         self.regenerate_log()
         return True
@@ -1700,8 +1791,8 @@ class FaultPanel(QGroupBox):
         n = len(proj) - 1
         self.tbl = QTableWidget(n, 6)
         self.tbl.setHorizontalHeaderLabels(
-            ["Fault", "Between boreholes", "Distance [m]", "Position [% from left]",
-             "Dip [deg]", "Fault plane dips"])
+            [tr(t) for t in ("Fault", "Between boreholes", "Distance [m]", "Position [% from left]",
+                             "Dip [deg]", "Fault plane dips")])
         self.tbl.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.rows = []
         for k in range(n):
@@ -1790,6 +1881,17 @@ def _scrolled(widget):
     return sa
 
 
+def _heading(text):
+    """A bold, slightly larger title above a group of boxes of a tab."""
+    title = QLabel(text)
+    f = title.font()
+    f.setBold(True)
+    f.setPointSizeF(f.pointSizeF() * 1.2)
+    title.setFont(f)
+    title.setContentsMargins(0, 6, 0, 0)
+    return title
+
+
 def _collapsible(title):
     """A group box with a fold-away arrow (QGIS's own look), a plain one when it is not available.
     The state is not remembered between sessions: the dialog always opens the same way.  Fold it
@@ -1818,17 +1920,22 @@ def _accordion(*boxes):
             b.collapsedStateChanged.connect(lambda c, b=b: opened(b, c))
 
 
+_STRAT_HELP_HEAD = ("Stratigraphy (optional): the age of each layer. It is used to correlate the layers and "
+                    "to decide what is older (bedrock) and what is younger. Periods from the youngest to "
+                    "the oldest: ")
+_STRAT_HELP_TAIL = (".\nAlso accepted: terciér (Tertiary = Neogene + Palaeogene), mesozoikum (Mesozoic = "
+                    "Cretaceous + Jurassic + Triassic), paleozoikum (Palaeozoic = Permian, Carboniferous, "
+                    "Devonian, Silurian, Ordovician, Cambrian), permokarbon (Permian + Carboniferous).\n"
+                    "It does not matter whether the first letter is upper or lower case; 'e' instead of 'é' "
+                    "and 'r' instead of 'ř' (krida) are accepted too.")
+
+
 def _strat_help():
     cz = ", ".join(f"{c} ({e})" for c, e in zip(core.STRAT_LABELS, core.STRAT_ENGLISH))
-    return (
-        "Stratigraphy (optional): the age of each layer. It is used to correlate the layers and "
-        "to decide what is older (bedrock) and what is younger. Periods from the youngest to "
-        "the oldest: " + cz + ".\n"
-        "Also accepted: terciér (Tertiary = Neogene + Palaeogene), mesozoikum (Mesozoic = "
-        "Cretaceous + Jurassic + Triassic), paleozoikum (Palaeozoic = Permian, Carboniferous, "
-        "Devonian, Silurian, Ordovician, Cambrian), permokarbon (Permian + Carboniferous).\n"
-        "It does not matter whether the first letter is upper or lower case; 'e' instead of 'é' "
-        "and 'r' instead of 'ř' (krida) are accepted too.")
+    text = _STRAT_HELP_HEAD + cz + _STRAT_HELP_TAIL
+    cs_head, cs_tail = i18n_cs.STRAT_HELP_CS
+    i18n_cs.UI_CS.setdefault(text, cs_head + cz + cs_tail)       # the text has the list of the periods in it
+    return text
 
 
 STRAT_HELP = _strat_help()
@@ -1901,12 +2008,15 @@ class BoreholeDialog(QDialog):
         QgsProject.instance().layersAdded.connect(self._layers_changed)       # 0.32.5: the DEM list stays current
         QgsProject.instance().layersRemoved.connect(self._layers_changed)
         self.viewers = []
+        self.section_set = sectionset.SectionSet()      # 0.33.0: the overview on the 2D section tab
         self.scene3d, self.scene3d_colors, self.scene3d_bhs = {}, {}, {}   # models of the own 3D viewer
         self.export_models, self.export_colors = {}, {}      # the models for the export (either viewer)
         self._geom_reports = {}                              # the geometry reports of the models (meshcheck)
         self._pending_litho = {}             # lithology settings of a loaded file waiting for the data
 
         i18n.set_language(settings.language())
+        deps.set_enabled(settings.get("libs_enabled"))       # 0.33.0: the switches of the libraries are kept
+        deps.set_disabled(settings.get("libs_off").split(","))
         tabs = QTabWidget()
         self.tabs = tabs
         lay = QVBoxLayout(self)
@@ -1923,7 +2033,10 @@ class BoreholeDialog(QDialog):
     # ---- language and the remembered settings (the Settings tab)
     def _translatable_combos(self):
         """The combo boxes whose items are fixed texts of the plugin (not the columns of the user's files)."""
-        names = ("cb_logmode", "cb_xdip", "cb_utm_hemi", "cb_crs", "cb_dem")
+        names = ("cb_logmode", "cb_xdip", "cb_utm_hemi", "cb_crs", "cb_dem",
+                 "cb_out", "cb_net", "cb_fillmode", "cb_gmethod", "cb_extent", "cb_gmode", "cb_ikind",
+                 "cb_labellevel", "cb_legcols", "cb_legpos", "cb_group",
+                 "cb_colby")          # 0.32.8: fixed texts of the plugin
         found = [getattr(self, n) for n in names if hasattr(self, n)]
         found += list(getattr(self, "delims", {}).values())
         found += [w for n, w in vars(self).items() if n.startswith("set_") and isinstance(w, QComboBox)]
@@ -1932,6 +2045,10 @@ class BoreholeDialog(QDialog):
 
     def _apply_language(self):
         retranslate(self, self._translatable_combos())
+        if hasattr(self, "set_panel"):
+            self.set_panel.refresh()
+        if hasattr(self, "tbl_deps"):
+            self._refresh_deps()
         if hasattr(self, "_number_tabs"):
             self._number_tabs()
         if hasattr(self, "_crs_changed"):
@@ -1988,6 +2105,10 @@ class BoreholeDialog(QDialog):
         Python fallback (deps.py, 0.30.0)."""
         box = QGroupBox("Optional acceleration libraries")
         v = QVBoxLayout(box)
+        self.chk_libs_off = QCheckBox("Switch off all optional libraries")
+        self.chk_libs_off.setChecked(not deps.is_enabled())
+        self.chk_libs_off.toggled.connect(lambda off: self.chk_numpy.setChecked(not off))
+        v.addWidget(self.chk_libs_off)
         self.tbl_deps = QTableWidget(len(deps.ORDER), 4)
         self.tbl_deps.setHorizontalHeaderLabels([tr("Library"), tr("Version"), tr("Status"), tr("Used for")])
         self.tbl_deps.verticalHeader().setVisible(False)
@@ -1999,12 +2120,14 @@ class BoreholeDialog(QDialog):
         hh.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         hh.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         self.tbl_deps.setMinimumHeight(30 * (len(deps.ORDER) + 1))
+        self.tbl_deps.itemChanged.connect(self._library_toggled)
         v.addWidget(self.tbl_deps)
         self.lbl_deps = QLabel("")
         self.lbl_deps.setWordWrap(True)
         v.addWidget(self.lbl_deps)
         note = QLabel("None of them is required: without a library the plugin uses its own pure Python code with "
-                      "the same results. 'Use the optional libraries' in the 3D tab switches them all off.")
+                      "the same results. Untick a library to switch it off. SciPy, shapely and trimesh need NumPy: "
+                      "without it they are off too.")
         note.setWordWrap(True)
         v.addWidget(note)
         b = QPushButton("Refresh")
@@ -2019,16 +2142,43 @@ class BoreholeDialog(QDialog):
                  "unused": "Available (not used yet)"}
         colors = {"in use": QColor(0, 120, 0), "fallback": QColor(190, 110, 0), "missing": QColor(120, 120, 120),
                   "unused": QColor(80, 80, 80)}
+        self.tbl_deps.blockSignals(True)
         for r, row in enumerate(deps.status()):
             cells = (row["name"], row["version"] or "-", tr(texts[row["mode"]]), tr(row["purpose"]))
             for c, txt in enumerate(cells):
                 it = QTableWidgetItem(txt)
+                if c == 0:                                      # the switch of the library
+                    usable = row["used"] and row["available"] and deps.is_enabled() and not row["blocked_by"]
+                    it.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled
+                                if usable else Qt.ItemFlag.ItemIsUserCheckable)
+                    it.setData(Qt.ItemDataRole.UserRole, row["key"])
+                    on = row["on"] and row["used"] and deps.is_enabled() and not row["blocked_by"]
+                    it.setCheckState(Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
                 if c == 2:
                     it.setForeground(QBrush(colors[row["mode"]]))
                     if row["note"]:
                         it.setToolTip(tr(row["note"]))
                 self.tbl_deps.setItem(r, c, it)
+        self.tbl_deps.blockSignals(False)
         self.lbl_deps.setText(tr("Running in: ") + tr(deps.engine_label()))
+
+    def _library_toggled(self, item):
+        key = item.data(Qt.ItemDataRole.UserRole)
+        if item.column() != 0 or not key:
+            return
+        deps.set_library_enabled(key, item.checkState() == Qt.CheckState.Checked)
+        settings.set("libs_off", ",".join(deps.disabled()))
+        QTimer.singleShot(0, self._refresh_deps)     # not from inside the signal of the replaced item
+
+    def _libraries_toggled(self, on):
+        """The check box of the 3D model tab and its opposite on the Settings tab are one switch."""
+        accel.set_enabled(on)
+        settings.set("libs_enabled", bool(on))
+        if hasattr(self, "tbl_deps"):
+            self.chk_libs_off.blockSignals(True)
+            self.chk_libs_off.setChecked(not on)
+            self.chk_libs_off.blockSignals(False)
+            self._refresh_deps()
 
     def _tab_settings(self):
         w = QWidget()
@@ -2380,8 +2530,8 @@ class BoreholeDialog(QDialog):
         key = self.cb_crs.currentData()
         _, _, lx, ly, kx, ky = core.INPUT_CRS[key]
         for b in self._bundles.values():
-            b["lab"]["bh"]["x"].setText(lx)
-            b["lab"]["bh"]["y"].setText(ly)
+            b["lab"]["bh"]["x"].setText(tr(lx))
+            b["lab"]["bh"]["y"].setText(tr(ly))
         utm = core.is_utm(key)
         self.utm_row.setVisible(utm)
         self._crs_form.labelForField(self.utm_row).setVisible(utm)
@@ -2408,7 +2558,7 @@ class BoreholeDialog(QDialog):
         lay = QVBoxLayout(w)
         self.tbl = QTableWidget(0, 4)
         self.tbl.verticalHeader().setDefaultSectionSize(30)     # compact rows (32x24 pattern icons)
-        self.tbl.setHorizontalHeaderLabels(["Lithology", "Colour", "Grain size", "Pattern"])
+        self.tbl.setHorizontalHeaderLabels([tr(t) for t in ("Lithology", "Colour", "Grain size", "Pattern")])
         self.tbl.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.tbl.setMinimumHeight(300)                  # the colours and patterns need room (0.31.14)
         box_tbl = _collapsible("Lithologies, colours and patterns")      # open; the other boxes are folded
@@ -2665,7 +2815,7 @@ class BoreholeDialog(QDialog):
         order, loops = strat_sequence.auto_order(self.boreholes)
         self._strat_fill(order)
         if loops:
-            self._msg("WARNING: the stratigraphy of the boreholes contradicts itself at: " + ", ".join(loops))
+            self._msg(tr("WARNING: the stratigraphy of the boreholes contradicts itself at: ") + ", ".join(loops))
         n = len(strat_sequence.find_conflicts(self.boreholes, order))
         if n:
             self._msg(f"WARNING: {n} places where the boreholes contradict the sequence.")
@@ -2918,6 +3068,11 @@ class BoreholeDialog(QDialog):
         lay3.addLayout(lbl_row)
         lay3.addWidget(self.chk_strat)
         lay.addWidget(box3)
+        box4 = _collapsible("Overview of the prepared sections")
+        lay4 = QVBoxLayout(box4)
+        self.set_panel = SectionSetPanel(self.section_set, self.export_section_set)
+        lay4.addWidget(self.set_panel)
+        lay.addWidget(box4)
         b3 = QPushButton("Create cross section")
         b3.clicked.connect(self.create_section)
         self._create_btn_2d = b3                 # pinned to the bottom of the tab by _pinned()
@@ -2948,58 +3103,7 @@ class BoreholeDialog(QDialog):
         bview.clicked.connect(self.open_viewer)
         vf.addRow(bview)
         lay.addWidget(vw)
-        com = QGroupBox("Common settings")
-        cf = QFormLayout(com)
-        self.sp_dz = QDoubleSpinBox()
-        self.sp_dz.setRange(0.25, 50)
-        self.sp_dz.setValue(2.0)
-        self.sp_dz.setSuffix(" m")
-        cf.addRow("Vertical step (grid model, inclined borehole columns)", self.sp_dz)
-        self.chk_edges = QCheckBox("Show block edges")
-        self.chk_edges.setToolTip("Thin outlines of the blocks / panels in the 3D view "
-                                  "(off = smooth surfaces without a mesh).")
-        cf.addRow(self.chk_edges)
-        self.chk_sel = QCheckBox("Use only boreholes selected in the 'Boreholes' map layer")
-        cf.addRow(self.chk_sel)
-        # 0.32.0: the DEM is a common setting - the fence model, the full model (smooth layers and blocks) and the
-        # 2D section (check box on its tab) take the ground surface from it
-        drow = QHBoxLayout()
-        self.cb_dem = QComboBox()
-        self.cb_dem.setToolTip("A raster layer of the relief. The ground surface of the fence model, of the full "
-                               "model and (with the check box on the 2D section tab) of the 2D section follows it; "
-                               "without a DEM the ground is interpolated from the borehole collars.")
-        drow.addWidget(self.cb_dem, 1)
-        bdem = QPushButton("Refresh")
-        bdem.clicked.connect(self._refresh_dem)
-        drow.addWidget(bdem)
-        cf.addRow("DEM (ground between boreholes)", drow)
-        self.cb_dem.currentIndexChanged.connect(self._dem2d_label)
-        self._refresh_dem()
-        self.chk_numpy = QCheckBox("Use the optional libraries when they are available (NumPy, SciPy, ...)")
-        self.chk_numpy.setChecked(True)
-        self.chk_numpy.setToolTip("NumPy is part of QGIS; SciPy, shapely and trimesh are used when they are "
-                                  "installed. They speed up the full model, the cutting of many sections, the "
-                                  "checking of the solids and the tie-lines; the result is the same. Without "
-                                  "them, or when this is off, the plugin calculates in pure Python "
-                                  "(the Settings tab shows which library is used).")
-        self.chk_numpy.toggled.connect(accel.set_enabled)
-        self.chk_numpy.toggled.connect(lambda *_: self._refresh_deps())
-        cf.addRow(self.chk_numpy)
-        self.chk_geomcheck = QCheckBox("Check the geometry of the solids before exporting or cutting a model")
-        self.chk_geomcheck.setChecked(True)
-        self.chk_geomcheck.setToolTip("Looks for open surfaces, degenerate faces, flipped faces, overlaps and gaps "
-                                      "between neighbouring solids and shows a warning; the solids can be repaired "
-                                      "(close vertices welded, holes capped, faces turned outwards).")
-        cf.addRow(self.chk_geomcheck)
-        lay.addWidget(com)
-
-        title = QLabel("Models")                 # the two ways of making a 3D model
-        f = title.font()
-        f.setBold(True)
-        f.setPointSizeF(f.pointSizeF() * 1.2)
-        title.setFont(f)
-        title.setContentsMargins(0, 6, 0, 0)
-        lay.addWidget(title)
+        lay.addWidget(_heading("Models"))       # the two ways of making a 3D model
 
         gn = _collapsible("A) Fence model - network of 2D sections between neighbouring boreholes")
         fn = QFormLayout(gn)
@@ -3095,7 +3199,68 @@ class BoreholeDialog(QDialog):
         _fold(ga)                          # both lists start folded (see _accordion)
         _fold(gn)
 
-        lay.addWidget(self._intrusion_box())
+        cols = _collapsible("Borehole columns")                  # 0.33.1: lithology / stratigraphy on the holes
+        cl = QFormLayout(cols)
+        self.cb_colby = QComboBox()
+        self.cb_colby.addItems(["Black (as before)", "Lithology", "Stratigraphic units"])
+        self.cb_colby.setToolTip("Colours of the borehole columns in the 3D viewer and in the QGIS 3D layers. In "
+                                 "the plugin's viewer the choice can also be changed there (box Boreholes).")
+        cl.addRow("Colour the columns by", self.cb_colby)
+        btn = QPushButton("Show the boreholes in 3D (without a model)")
+        btn.clicked.connect(self.show_borehole_columns)
+        cl.addRow(btn)
+        lay.addWidget(cols)
+
+        lay.addWidget(_heading("Common settings and intrusions"))        # 0.33.0: not a part of Models
+        com = _collapsible("Common settings")
+        cf = QFormLayout(com)
+        self.sp_dz = QDoubleSpinBox()
+        self.sp_dz.setRange(0.25, 50)
+        self.sp_dz.setValue(2.0)
+        self.sp_dz.setSuffix(" m")
+        cf.addRow("Vertical step (grid model, inclined borehole columns)", self.sp_dz)
+        self.chk_edges = QCheckBox("Show block edges")
+        self.chk_edges.setToolTip("Thin outlines of the blocks / panels in the 3D view "
+                                  "(off = smooth surfaces without a mesh).")
+        cf.addRow(self.chk_edges)
+        self.chk_sel = QCheckBox("Use only boreholes selected in the 'Boreholes' map layer")
+        cf.addRow(self.chk_sel)
+        # 0.32.0: the DEM is a common setting - the fence model, the full model (smooth layers and blocks) and the
+        # 2D section (check box on its tab) take the ground surface from it
+        drow = QHBoxLayout()
+        self.cb_dem = QComboBox()
+        self.cb_dem.setToolTip("A raster layer of the relief. The ground surface of the fence model, of the full "
+                               "model and (with the check box on the 2D section tab) of the 2D section follows it; "
+                               "without a DEM the ground is interpolated from the borehole collars.")
+        drow.addWidget(self.cb_dem, 1)
+        bdem = QPushButton("Refresh")
+        bdem.clicked.connect(self._refresh_dem)
+        drow.addWidget(bdem)
+        cf.addRow("DEM (ground between boreholes)", drow)
+        self.cb_dem.currentIndexChanged.connect(self._dem2d_label)
+        self._refresh_dem()
+        self.chk_numpy = QCheckBox("Use the optional libraries when they are available (NumPy, SciPy, ...)")
+        self.chk_numpy.setChecked(deps.is_enabled())
+        self.chk_numpy.setToolTip("NumPy is part of QGIS; SciPy, shapely and trimesh are used when they are "
+                                  "installed. They speed up the full model, the cutting of many sections, the "
+                                  "checking of the solids and the tie-lines; the result is the same. Without "
+                                  "them, or when this is off, the plugin calculates in pure Python "
+                                  "(the Settings tab shows which library is used).")
+        self.chk_numpy.toggled.connect(self._libraries_toggled)
+        cf.addRow(self.chk_numpy)
+        self.chk_geomcheck = QCheckBox("Check the geometry of the solids before exporting or cutting a model")
+        self.chk_geomcheck.setChecked(True)
+        self.chk_geomcheck.setToolTip("Looks for open surfaces, degenerate faces, flipped faces, overlaps and gaps "
+                                      "between neighbouring solids and shows a warning; the solids can be repaired "
+                                      "(close vertices welded, holes capped, faces turned outwards).")
+        cf.addRow(self.chk_geomcheck)
+        lay.addWidget(com)
+        _fold(com)                         # folded at the start (0.32.7)
+
+        intr = self._intrusion_box()
+        lay.addWidget(intr)
+        _fold(intr)
+        lay.addWidget(_heading("Created models"))
         lay.addWidget(self._lithology_visibility_box())
         lay.addWidget(self._export_box())
         lay.addWidget(QLabel("QGIS layers: open them with View > New 3D Map View "
@@ -3106,8 +3271,13 @@ class BoreholeDialog(QDialog):
     # ---- visibility of lithologies in the 3D models
     # ---- intrusive bodies: dikes, sills, plugs (0.32.3)
     def _intrusion_box(self):
-        box = QGroupBox("Intrusions (dikes, sills, plugs)")
-        v = QVBoxLayout(box)
+        box = _collapsible("Intrusions (dikes, sills, plugs)")
+        # one inner widget: folding shows / hides only it, so the rows hidden for a kind of body stay hidden
+        inner = QWidget()
+        outer = QVBoxLayout(box)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(inner)
+        v = QVBoxLayout(inner)
         hint = QLabel("Bodies of intrusive rocks added to the 3D model as closed solids (they overlap the layers: "
                       "hide a layer or use the section plane in the viewer to see them; 2D sections cut from the 3D "
                       "model contain them). Dike: an inclined plate dipping to the right of its strike, X, Y is the "
@@ -3540,6 +3710,8 @@ class BoreholeDialog(QDialog):
             if stale is not None:
                 stale()
         self.scene3d.clear()                 # models of the previous data set
+        self.section_set.mark_stale()
+        self.set_panel.refresh()
         self.export_models.clear()
         self._geom_reports.clear()
         self.export_colors.clear()
@@ -3559,7 +3731,7 @@ class BoreholeDialog(QDialog):
             b = self.boreholes[0]
             self._msg(f"First borehole {b.name}: x={b.x:.2f}, y={b.y:.2f} ({core.work_crs_authid()})")
         for w in warns[:200]:
-            self._msg("WARNING: " + w)
+            self._msg(tr("WARNING: ") + tr(w))
         self._strat_fill(strat_sequence.merge_order(self.strat_order, self.boreholes))
         rep = quality.analyse(self.boreholes, warns, bool(self.strat_col), self.strat_order)
         self._msg(" ".join(quality.summary_lines(rep, tr)[1:]) if rep["findings"] else tr("No problems found."))
@@ -3814,12 +3986,12 @@ class BoreholeDialog(QDialog):
             self._pending_litho = dict(s["lithologies"])
         self._apply_pending_litho()
         waiting = len(self._pending_litho)
-        where = f" from {path}" if path else ""
-        text = f"Settings loaded{where}: {applied} values"
+        where = tr(" from {0}").format(path) if path else ""
+        text = tr("Settings loaded{0}: {1} values").format(where, applied)
         if skipped:
-            text += f", {skipped} skipped"
-        text += f"; {waiting} lithologies wait for the data (press Load data)." if waiting else "."
-        self._msg(text + " Press Load data to read the files.")
+            text += tr(", {0} skipped").format(skipped)
+        text += tr("; {0} lithologies wait for the data (press Load data).").format(waiting) if waiting else "."
+        self._msg(text + tr(" Press Load data to read the files."))
 
     def _style_entries(self):
         """{lithology: {"color", "grain", "pattern"}} of the table of the Lithology tab."""
@@ -3866,8 +4038,8 @@ class BoreholeDialog(QDialog):
         self._apply_pending_litho()
         for lit in unused:                        # not in the table yet: applied when the data are loaded
             self._pending_litho.setdefault(lit, template[lit])
-        self._msg(f"Style template loaded: {len(found)} of {len(names)} lithologies styled"
-                  + (f", {len(unused)} entries wait for other data." if unused else "."))
+        self._msg(tr("Style template loaded: {0} of {1} lithologies styled").format(len(found), len(names))
+                  + (tr(", {0} entries wait for other data.").format(len(unused)) if unused else "."))
 
     def _apply_pending_litho(self):
         """Colour, grain size and pattern from a loaded settings file for the lithologies of the table."""
@@ -4204,7 +4376,7 @@ class BoreholeDialog(QDialog):
             return logs.layers_table(self._log_view(bhs, desc_col, prof_col, merge, strat_col))
 
         names = ", ".join(b.name for b in bhs)
-        title = ("Borehole profiles: " if kind == "profiles" else "Sedimentary record: ") + names
+        title = tr("Borehole profiles: " if kind == "profiles" else "Sedimentary record: ") + names
         col = self.litho_col
         strat = (self._default_strat_col() or NO_STRAT) \
             if kind == "profiles" and self.chk_logstrat.isChecked() else NO_STRAT
@@ -4480,6 +4652,9 @@ class BoreholeDialog(QDialog):
             with _LongTask(self, "2D section", "Building the section"):
                 v = SectionViewer(build(None, _edits.SectionEdits() if len(proj) > 1 else None),
                                   self, proj, build, strat, style=style, section_name="Section")
+                entry = sectionset.Entry(tr("Section"), sectionset.FROM_MAP, [(p.x(), p.y()) for p in line],
+                                         build, self.sp_off.value(), len(kinks or ()), None, len(proj),
+                                         len(proj) > 1, strat)
         except core.Cancelled:
             self.iface.messageBar().pushMessage("2D section", "The creation of the section was cancelled.",
                                                 level=Qgis.MessageLevel.Info, duration=5)
@@ -4488,6 +4663,7 @@ class BoreholeDialog(QDialog):
             QMessageBox.warning(self, "2D section", f"{type(e).__name__}: {e}")
             return
         self._track_viewer(v)
+        self._register_section(entry, v)
         v.show()
 
     def _terrain_for(self, proj, line):
@@ -4528,7 +4704,7 @@ class BoreholeDialog(QDialog):
             return
         text = "; ".join(m + (f" (x{n})" if n > 1 else "") for m, n in issues)
         self.iface.messageBar().pushMessage(
-            "Geometry", text + ". Details are in the QGIS log (Borehole Geology).",
+            tr("Geometry"), text + tr(". Details are in the QGIS log (Borehole Geology)."),
             level=Qgis.MessageLevel.Warning, duration=20)
 
     # ---- 2D section cut out of the 3D model in the 3D viewer (0.29.0)
@@ -4728,18 +4904,20 @@ class BoreholeDialog(QDialog):
                 for i, job in enumerate(jobs):
                     req = job["req"]
                     core.progress(i, len(jobs), f"Building section {i + 1} of {len(jobs)}: {req['name']}")
+                    entry = sectionset.Entry(
+                        req["name"], sectionset.FROM_3D, req["line"], job["build"], req["buffer"],
+                        len(job["cut"].get("breaks") or ()), job["cut"].get("plane"),
+                        len(job["ext"]["marks"] if job["cut"].get("plane") else job["proj"]), True, job["strat"])
                     if to_files:
-                        scene = job["build"](None, None)
-                        try:
-                            files += self._export_scene_files(scene, req["name"], export, failures)
-                        finally:
-                            scene.deleteLater()
+                        self._register_section(entry)
+                        files += self._export_entry(entry, export, failures)
                     else:
                         v = SectionViewer(job["build"](None, _edits.SectionEdits()), self, job["proj"], job["build"],
                                           job["strat"], title=f"{req['name']} - section from the 3D model",
                                           from_3d=True, ties=bool(job["ext"]["ties"]), style=job["style"],
                                           ext=job["ext"], section_name=req["name"])
                         self._track_viewer(v)
+                        self._register_section(entry, v)
                         v.show()
                         job["viewer"] = v
                     if req["add_line_to_map"]:
@@ -4767,29 +4945,112 @@ class BoreholeDialog(QDialog):
                 level=Qgis.MessageLevel.Success if done == len(sections) and not failures
                 else Qgis.MessageLevel.Warning, duration=10)
         if failures:
-            QMessageBox.warning(self, title, "These sections could not be made:\n" + "\n".join(
-                f"{n}: {type(e).__name__}: {e}" if isinstance(e, Exception) else f"{n}: {e}"
-                for n, e in failures[:15]))
+            self._show_section_failures(title, failures)
 
     def _ask_batch_export(self, count):
         """Ask where and in which formats the sections are exported; None = cancelled."""
-        dlg = BatchExportDialog(self, count)
+        project = QgsProject.instance().baseName()
+        dlg = BatchExportDialog(self, count, project or tr("Section"))
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return None
         return dlg.result_options()
 
-    def _export_scene_files(self, scene, name, opts, failures):
-        """Write the scene of one section as PNG / SVG / PDF files (never over an existing file); returns the number
-        of files written, problems are added to `failures`."""
-        base = _safe_file_name(name)
+    def _register_section(self, entry, viewer=None):
+        """Put a section into the overview; what is changed in its window is taken over when it is closed."""
+        entry = self.section_set.add(entry)
+        if viewer is not None:
+            entry.viewer = viewer
+
+            def _closed(_r=0, e=entry, v=viewer):
+                if e.viewer is v:
+                    self._take_from_viewer(e)
+                    e.viewer = None
+                    self.set_panel.refresh()
+            viewer.finished.connect(_closed)
+        self.set_panel.refresh()
+
+    @staticmethod
+    def _take_from_viewer(entry):
+        """The state of the open window of a section: faults, edits, shown groups and a changed name."""
+        v = entry.viewer
+        if v is None:
+            return
+        entry.faults = v.applied_faults
+        if v.editor is not None:
+            entry.edits = v.editor.state
+        if v.chk_v_strat is not None:
+            entry.visible = v.visible_groups()
+        if v.style_panel is not None:
+            name = v.style_panel.ed_name.text().strip()
+            if name and name != v.section_name:
+                entry.name = name
+
+    def _export_entry(self, entry, opts, failures):
+        """Draw one section of the overview and write its files; returns the number of files."""
+        self._take_from_viewer(entry)
+        try:
+            edits = entry.edits
+            if edits is None and entry.editable:
+                edits = _edits.SectionEdits()
+            scene = entry.build(entry.faults, edits)
+        except core.Cancelled:
+            raise
+        except Exception as e:                  # one broken section must not stop the others
+            failures.append((entry.name, e))
+            return 0
+        try:
+            _show_section_groups(scene, entry.visibility())
+            base = sectionset.file_base(opts["prefix"] or tr("Section"), self.section_set.number(entry),
+                                        len(self.section_set), entry.name, entry.kind)
+            return self._export_scene_files(scene, entry.name, base, opts, failures)
+        finally:
+            scene.deleteLater()
+
+    def export_section_set(self):
+        """All sections of the overview as files of one folder, with one pattern of names."""
+        title = "Export the sections"
+        if _LongTask.active or not len(self.section_set):
+            return
+        entries = list(self.section_set.entries)
+        opts = self._ask_batch_export(len(entries))
+        if opts is None:
+            return
+        failures, files, done = [], 0, 0
+        core.take_geometry_issues()
+        try:
+            with _LongTask(self, title, "Building the section"):
+                for i, entry in enumerate(entries):
+                    core.progress(i, len(entries), f"Building section {i + 1} of {len(entries)}: {entry.name}")
+                    n = self._export_entry(entry, opts, failures)
+                    files += n
+                    done += bool(n)
+        except core.Cancelled:
+            self.iface.messageBar().pushMessage(title, "The export was cancelled.",
+                                                level=Qgis.MessageLevel.Info, duration=5)
+        self.set_panel.refresh()
+        self.iface.messageBar().pushMessage(
+            title, f"{done} of {len(entries)} sections done: {files} files in {opts['folder']}.",
+            level=Qgis.MessageLevel.Success if done == len(entries) and not failures
+            else Qgis.MessageLevel.Warning, duration=10)
+        if failures:
+            self._show_section_failures(title, failures)
+
+    def _show_section_failures(self, title, failures):
+        QMessageBox.warning(self, title, tr("These sections could not be made:") + "\n" + "\n".join(
+            f"{n}: {type(e).__name__}: {e}" if isinstance(e, Exception) else f"{n}: {e}"
+            for n, e in failures[:15]))
+
+    def _export_scene_files(self, scene, name, base, opts, failures):
+        """Write the scene of one section as PNG / SVG / PDF files of one name (never over an existing file);
+        returns the number of files written, problems are added to `failures`."""
         n = 0
+        base = sectionset.free_base(opts["folder"], base, opts["formats"])
         for ext_, writer in (("png", lambda p: write_scene_png(scene, p, opts["scale"])),
                              ("svg", lambda p: write_scene_svg(scene, p)),
                              ("pdf", lambda p: write_scene_pdf(scene, p))):
             if ext_ not in opts["formats"]:
                 continue
-            path = _free_path(opts["folder"], base, ext_)
-            err = writer(path)
+            err = writer(os.path.join(opts["folder"], f"{base}.{ext_}"))
             if err:
                 failures.append((f"{name} ({ext_.upper()})", err))
             else:
@@ -4882,6 +5143,26 @@ class BoreholeDialog(QDialog):
                                     "layer - all boreholes are used.")
         return bhs
 
+    def _pillar_width(self):
+        """The black pillars of the fence model: left out where coloured columns take their place (QGIS 3D)."""
+        coloured = self.cb_out.currentIndex() == 1 and self._column_mode() != columns.NONE
+        return 0.0 if coloured else self.sp_colw.value()
+
+    def _add_qgis_columns(self, solids, colors, bhs, wanted):
+        """The solids of a model for the QGIS 3D layers with the coloured borehole columns added (the plugin's
+        own viewer draws the columns by itself)."""
+        mode = self._column_mode()
+        if not wanted or mode == columns.NONE or self.cb_out.currentIndex() != 1:
+            return solids
+        try:
+            extra, extra_colors = self._column_bodies(bhs, mode)
+        except Exception as e:                       # the model is made without the columns
+            core.log_warning(f"Coloured borehole columns: {type(e).__name__}: {e}")
+            QMessageBox.warning(self, "3D viewer", str(e))
+            return solids
+        colors.update(extra_colors)
+        return solids + extra
+
     def _show_3d_result(self, count, n, err, what):
         self.iface.messageBar().pushMessage(
             "3D", f"{what}: {n} objects in {count} layers.",
@@ -4889,10 +5170,10 @@ class BoreholeDialog(QDialog):
         if err:
             QMessageBox.warning(
                 self, "3D style",
-                "The layers were created, but the 3D style could not be applied:\n\n" + err +
-                "\n\nSet it manually: Layer Properties > 3D View > single symbol, "
-                "altitude clamping 'absolute', extrusion 0 (the objects are closed bodies "
-                "made of PolygonZ faces).")
+                tr("The layers were created, but the 3D style could not be applied:") + "\n\n" + err +
+                "\n\n" + tr("Set it manually: Layer Properties > 3D View > single symbol, "
+                            "altitude clamping 'absolute', extrusion 0 (the objects are closed bodies "
+                            "made of PolygonZ faces)."))
 
     def create_grid(self):
         if not self._need_data():
@@ -4954,7 +5235,9 @@ class BoreholeDialog(QDialog):
         for old in ("Full model", "Grid blocks"):
             if old != name:
                 self.scene3d.pop(old, None)
-        self._finish_model({name: solids}, self.current_colors(), layer_group, solids, None, bhs, what)
+        model_colors = self.current_colors()
+        all_solids = self._add_qgis_columns(solids, model_colors, bhs, self._column_mode() != columns.NONE)
+        self._finish_model({name: all_solids}, model_colors, layer_group, all_solids, None, bhs, what)
 
     def _textures(self, lithos):
         """Hatching patterns (the Lithology tab) of the lithologies for the 3D viewer: {litho: (code, PNG, aspect)}."""
@@ -5102,10 +5385,10 @@ class BoreholeDialog(QDialog):
         except (OSError, ValueError) as e:
             QMessageBox.warning(self, "Export the 3D models", f"The export failed: {e}")
             return
-        self.iface.messageBar().pushMessage(
-            "3D", f"Exported {ntri:,} triangles of {nobj} lithology bodies to {path}"
-                  + (" (+ the .mtl file with the colours)" if not as_dxf else "") + ".",
-            level=Qgis.MessageLevel.Success, duration=10)
+        msg = tr("Exported {0} triangles of {1} lithology bodies to {2}").format(f"{ntri:,}", nobj, path)
+        if not as_dxf:
+            msg += tr(" (+ the .mtl file with the colours)")
+        self.iface.messageBar().pushMessage("3D", msg + ".", level=Qgis.MessageLevel.Success, duration=10)
 
     def _export_box(self):
         box = QGroupBox("Export the models (OBJ / DXF)")
@@ -5197,27 +5480,117 @@ class BoreholeDialog(QDialog):
             return
         action.trigger()
 
-    def open_web_viewer(self):
-        """Show all models created in this session in the plugin's own WebGL viewer.
+    # ---- borehole columns coloured by lithology / stratigraphic unit (0.33.1)
+    def _column_mode(self):
+        return columns.MODES[max(self.cb_colby.currentIndex(), 0)]
+
+    def _column_data(self, names, mode):
+        """What viewer3d.build_scene needs for the columns of the boreholes `names`.  The data as loaded are used,
+        not the copies divided by stratigraphy for a model."""
+        bhs = [b for b in self.boreholes if b.name in names]
+        ivs = {b.name: columns.intervals(b) for b in bhs}
+        lithos = sorted({iv[2] for segs in ivs.values() for iv in segs})
+        litho = core.default_colors(lithos)
+        litho.update({lit: b.color() for lit, b in getattr(self, "btns", {}).items() if lit in litho})
+        units = columns.units_in_order(bhs, self.strat_order)
+        return {"mode": mode, "intervals": ivs, "litho": litho, "units": units,
+                "strat": self._unit_colors(bhs, units)}
+
+    def _unit_colors(self, bhs, units):
+        """{unit: QColor}: the colour chosen for the unit, else the ICS colour of its period, else by its name."""
+        ics = {}
+        for b in bhs:
+            for L in b.layers:
+                u = strat_sequence.unit_of(L)
+                if u and u not in ics and L.age is not None and L.age[0] == L.age[1]:
+                    ics[u] = QColor(core.STRAT_COLORS[L.age[0]])
+        fallback = core.default_colors(units)
+        out = {}
+        for u in units:
+            chosen = self.strat_info.get(u, {}).get("color")
+            out[u] = ((QColor(chosen) if chosen else None) or ics.get(u) or fallback.get(u)
+                      or QColor(Qt.GlobalColor.gray))
+        return out
+
+    def _column_bodies(self, bhs, mode):
+        """(solids, colours) of the coloured columns for the QGIS 3D layers."""
+        names = {b.name for b in bhs}
+        data = self._column_data(names, mode)
+        suffix = " - " + tr("boreholes")
+        unknown = tr("No unit")
+        solids = columns.column_solids([b for b in self.boreholes if b.name in names],
+                                       self.sp_colw.value() or 3.0, mode, suffix, unknown)
+        table = data["litho"] if mode == columns.LITHO else data["strat"]
+        colors = {f"{k}{suffix}": v for k, v in table.items()}
+        colors.setdefault(f"{unknown}{suffix}", QColor(154, 154, 154))
+        if len(solids) > 60000:
+            raise ValueError("Too many layers for coloured borehole columns (more than 60000) - show fewer "
+                             "boreholes.")
+        return solids, colors
+
+    def show_borehole_columns(self, _checked=False):
+        """Button 'Show the boreholes in 3D': only the coloured columns, in the chosen viewer."""
+        if _LongTask.active or not self._need_data():
+            return
+        bhs = [b for b in self._bh_subset() if b.layers]
+        if not bhs:
+            QMessageBox.warning(self, "3D viewer", "There is no borehole with layers to show.")
+            return
+        mode = self._column_mode()
+        mode = columns.LITHO if mode == columns.NONE else mode
+        if mode == columns.STRAT and not columns.units_in_order(bhs):
+            QMessageBox.information(self, "3D viewer", "The data have no stratigraphic units - choose Lithology, "
+                                    "or select the stratigraphy column in the Data tab.")
+            return
+        if self.cb_out.currentIndex() == 0:
+            if self.open_web_viewer(only=bhs, mode=mode) == "cancelled":
+                self._model_cancelled()
+            return
+        try:
+            with _LongTask(self, "3D layers", "Creating the QGIS 3D layers"):
+                solids, colors = self._column_bodies(bhs, mode)
+                reg = {}
+                count, n, err = model3d.build_layers(solids, colors, "3D boreholes",
+                                                     edges=self.chk_edges.isChecked(), registry=reg)
+                self._register_models(reg, colors)
+        except core.Cancelled:
+            self._model_cancelled()
+            return
+        except Exception as e:
+            QMessageBox.warning(self, "3D viewer", f"{type(e).__name__}: {e}")
+            return
+        self._show_3d_result(count, n, err, "Borehole columns")
+        self.open_qgis_3d_view()
+
+    def open_web_viewer(self, only=None, mode=None):
+        """Show all models created in this session in the plugin's own WebGL viewer, or with `only` (boreholes)
+        just their coloured columns.
         Returns "ok", "cancelled" (the user stopped the preparation, nothing was opened) or "failed"."""
         failure = None
         with _LongTask(self, "3D viewer", "Preparing the 3D scene"):
             try:
                 cols = dict(self.scene3d_colors)
                 cols.setdefault("Borehole", core.QColor(20, 20, 20))
-                title = "Boreholes - " + " + ".join(self.scene3d)
-                lithos = {lit for sol in self.scene3d.values() for _faces, lit in sol}
-                scene = viewer3d.build_scene(list(self.scene3d.items()), cols,
-                                             list(self.scene3d_bhs.values()), title,
+                models = [] if only else list(self.scene3d.items())
+                shown = only or list(self.scene3d_bhs.values())
+                title = tr("Boreholes") if only else "Boreholes - " + " + ".join(self.scene3d)
+                lithos = {lit for _name, sol in models for _faces, lit in sol}
+                col_data = self._column_data({b.name for b in shown}, mode or self._column_mode())
+                layers = sum(len(v) for v in col_data["intervals"].values())
+                if layers > viewer3d.MAX_COLUMN_SEGMENTS and not only:       # the model is shown all the same
+                    core.log_warning(f"3D viewer: {layers} layers - no coloured borehole columns")
+                    col_data = None
+                scene = viewer3d.build_scene(models, cols, shown, title, columns=col_data,
                                              edges=self.chk_edges.isChecked(),
                                              progress=lambda fr: core.progress(fr, 1.0, "Preparing the 3D scene"),
                                              textures=self._textures(lithos),
                                              defaults=settings.viewer_defaults(), i18n=i18n.viewer_bundle(),
                                              i18n_cs=i18n.viewer_bundle_cs(), lang=i18n.language(),
                                              hidden=self._hidden_lithologies(),
-                                             strat=strat_sequence.viewer_info(
-                                                 list(self.scene3d_bhs.values()), self.strat_order, self.strat_info))
-                bridge = viewer3d_window.section_bridge()
+                                             strat=None if only else strat_sequence.viewer_info(
+                                                 shown, self.strat_order, self.strat_info))
+                # without a model there is nothing to cut: no connection for 2D sections
+                bridge = None if only else viewer3d_window.section_bridge()
                 if bridge is not None and not getattr(self, "_bridge_hooked", False):
                     bridge.received.connect(self._on_section_request)       # delivered in the main thread
                     bridge.received_batch.connect(self._on_sections_request)
@@ -5345,7 +5718,7 @@ class BoreholeDialog(QDialog):
             try:
                 solids, volume = model3d.network_solids(
                     bhs, edges, make_geo, self.sp_pw.value(), self.sp_nslab.value(),
-                    self.sp_dz.value(), dem, self.sp_colw.value(), self.chk_fill.isChecked(),
+                    self.sp_dz.value(), dem, self._pillar_width(), self.chk_fill.isChecked(),
                     self.sp_fillcell.value(), self.sp_maxe.value(), 60000,
                     "blocks" if self.cb_fillmode.currentIndex() == 1 else "smooth")
             except core.Cancelled:
@@ -5364,6 +5737,7 @@ class BoreholeDialog(QDialog):
         self._model_state = self._new_model_state()
         cols = dict(colors)
         cols["Borehole"] = core.QColor(20, 20, 20)
+        solids = self._add_qgis_columns(solids, cols, bhs, self.sp_colw.value() > 0)
         self._finish_model({"Fence panels": solids, "Fence volume": volume}, cols,
                            "3D fence network", solids, volume, bhs,
                            f"Fence network ({len(edges)} panels" + (", DEM" if dem else "") + ")")
@@ -5400,6 +5774,8 @@ class BoreholeDialog(QDialog):
         with contextlib.suppress(RuntimeError):
             self._drop_line_rb()
         self.bh_layer_id = None
+        self.section_set.clear()
+        self.set_panel.refresh()
 
     def _layer_will_be_removed(self, layer_id):
         if layer_id == self.bh_layer_id:

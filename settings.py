@@ -15,6 +15,8 @@ DEFAULTS = {
     "log_lines": 500,                 # lines kept in the message box of tab 1
     "icons_in_tabs": True,
     "layer_storage": "auto",         # layers of the boreholes: "auto" (a file from a big data set) / "memory" / "gpkg"
+    "libs_enabled": True,             # optional libraries: all of them ...
+    "libs_off": "",                   # ... and the ones switched off one by one (names separated by commas)
     "numbers_in_tabs": False,        # "1. Data" ... "6. Settings" (the numbering of older versions)
 }
 _MEMORY = {}

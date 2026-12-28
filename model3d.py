@@ -863,7 +863,7 @@ def column_solids(bhs, width, dz):
         faces = [list(rings[0]), list(reversed(rings[-1]))]
         for r1, r2 in zip(rings, rings[1:]):
             for k in range(4):
-                faces.append([r1[k], r1[(k + 1) % 4], r2[(k + 1) % 4], r2[k]])
+                faces.append([r1[(k + 1) % 4], r1[k], r2[k], r2[(k + 1) % 4]])       # outwards
         out.append((faces, "Borehole"))
     return out
 

@@ -28,7 +28,9 @@ from . import section_labels as _sl
 from . import legend as _legend
 from . import xlsx
 from . import strat_sequence
+from .i18n import tr
 from . import terrain as _terrain
+from .utils import nonblocking_opener
 
 LOG_TAG = "Borehole Geology"
 
@@ -405,7 +407,7 @@ def read_table(path, delimiter=None, max_rows=None, max_bytes=MAX_TABLE_BYTES, s
     if xlsx.is_xlsx(path):                    # 0.31.8: a sheet of an Excel workbook (the delimiter is not used)
         return _table_from_rows(xlsx.read_rows(path, sheet, max_rows), path, max_rows)
     try:
-        fh = open(path, "rb")                 # open first, then check the descriptor (no TOCTOU)
+        fh = open(path, "rb", opener=nonblocking_opener)   # open first, then check the descriptor (no TOCTOU)
     except OSError as e:
         raise ValueError(f"Cannot read the file ({e.strerror or e}): {path}") from e
     with fh:
@@ -848,13 +850,13 @@ def build_boreholes(h1, r1, m1, h2, r2, m2, crs_key="sjtsk", utm_zone=None, utm_
                 shown = dip                       # one warning per borehole, not one per rule (0.31.9)
                 notes = []
                 if dip < 0.0 or dip > 90.0:
-                    notes.append("outside 0..90 deg - clamped")
+                    notes.append(tr("outside 0..90 deg - clamped"))
                     dip = min(max(dip, 0.0), 90.0)
                 if dip > 89.0:                    # cos(90 deg) = 0: the hole would collapse to zero height
-                    notes.append("limited to 89 deg")
+                    notes.append(tr("limited to 89 deg"))
                     dip = 89.0
                 if dip > 85.0:
-                    notes.append("nearly horizontal, the 2D section uses at most 85 deg")
+                    notes.append(tr("nearly horizontal, the 2D section uses at most 85 deg"))
                 if notes:
                     warnings.append(f"Boreholes file, line {n} ({name}): dip/deviation {shown:g} deg - "
                                     + "; ".join(notes))
@@ -920,8 +922,8 @@ def build_boreholes(h1, r1, m1, h2, r2, m2, crs_key="sjtsk", utm_zone=None, utm_
             continue
         if name not in bhs:
             same = by_folded.get(name.casefold())      # names are compared exactly (also the case)
-            hint = (f" - the boreholes file has '{same}': the names differ only in the case of the letters, "
-                    "make them equal in one of the files" if same else "")
+            hint = (tr(" - the boreholes file has '{0}': the names differ only in the case of the letters, "
+                       "make them equal in one of the files").format(same) if same else "")
             warnings.append(f"Layers file, line {n}: borehole '{name}' not in boreholes file{hint}")
             continue
         if t is None or b is None or b <= t:
@@ -3052,7 +3054,7 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
             text(f"{z:g}", ax - 6, Y(z) - 8, 8, "r")
         z += step
     scene.addLine(ax, Y(zmax + step), ax, Y(math.floor(zmin / step) * step))
-    text("Elevation [m a.s.l.]", ax - 60, Y(zmax) - 62, 8, "l")
+    text(tr("Elevation [m a.s.l.]"), ax - 60, Y(zmax) - 62, 8, "l")
 
     # cleaned (non-overlapping) layers of each borehole
     LAY = {id(p.bh): clean_layers(p.bh.layers) for p in proj}
@@ -3331,7 +3333,7 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
                 it.setZValue(3)
                 strat_items.append(it)
                 if first:
-                    strat_items.append(text("Bedrock surface", line[0][0] + 4, line[0][1] - 12, 8, "l", True,
+                    strat_items.append(text(tr("Bedrock surface"), line[0][0] + 4, line[0][1] - 12, 8, "l", True,
                                             QColor(150, 75, 0)))
                     first = False
         except Exception as e:
@@ -3384,7 +3386,7 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
     if SECTION_STYLE.get("legend_pos") == "below":              # 0.31.3: the legend under the section
         br = scene.itemsBoundingRect()
         lx, ly = br.left() + 20, br.bottom() + 45
-    text("Legend", lx, ly - 20, 9, "l", True)
+    text(tr("Legend"), lx, ly - 20, 9, "l", True)
     used = _sl.present_lithologies(
         [L.litho for p in proj for L in LAY[id(p.bh)]],
         [lit_ for _r, lit_, _a in shapes] + [lit_ for _pts, lit_, _a in polys] + [e[1] for e in ext_polys],
@@ -3409,22 +3411,24 @@ def build_section_scene(proj, colors, vexag=0.0, correlate=True, labels=True,
     if strat_found:
         yy = ly + row * 20 + 8
         strat_items.append(scene.addLine(lx, yy + 7, lx + 18, yy + 7, strat_pen))
-        strat_items.append(text("Stratigraphic boundary", lx + 24, yy - 1, 9, "l"))
+        strat_items.append(text(tr("Stratigraphic boundary"), lx + 24, yy - 1, 9, "l"))
 
     scale_txt = ""
     if h_scale:
-        scale_txt = (f", scale {_sl.format_scale(h_scale)} (vertical "
-                     f"{_sl.format_scale(_sl.vscale_from_vexag(h_scale, ky / kx))})")
+        scale_txt = tr(", scale {0} (vertical {1})").format(
+            _sl.format_scale(h_scale), _sl.format_scale(_sl.vscale_from_vexag(h_scale, ky / kx)))
     fr_plane = ext.get("plane") if ext is not None else None
     n_bh = len(ext.get("marks", [])) if fr_plane else len(proj)
     plane_txt = ""
     if fr_plane:                          # an inclined plane: the dip, the direction and the V:H of the true shape
-        plane_txt = (f", inclined plane {fr_plane['dip']:.0f}\u00b0 towards {fr_plane['dip_direction']:.0f}\u00b0 "
-                     f"(true shape at V:H = {1.0 / math.sin(math.radians(fr_plane['dip'])):.1f}:1)")
-    kink_txt = f", {len(brks)} kink{'s' if len(brks) != 1 else ''}" if brks else ""
-    text(f"{ext['title'] if ext is not None else 'Geological cross section'} - {n_bh} boreholes, "
-         f"length {span:.1f} m, V:H = {ky / kx:.1f}:1{scale_txt}{plane_txt}{kink_txt}"
-         + (", terrain: DEM" if terr is not None else ""),
+        plane_txt = tr(", inclined plane {0}\u00b0 towards {1}\u00b0 (true shape at V:H = {2}:1)").format(
+            f"{fr_plane['dip']:.0f}", f"{fr_plane['dip_direction']:.0f}",
+            f"{1.0 / math.sin(math.radians(fr_plane['dip'])):.1f}")
+    kink_txt = tr(", {0} kink" if len(brks) == 1 else ", {0} kinks").format(len(brks)) if brks else ""
+    text(tr("{0} - {1} boreholes, length {2} m, V:H = {3}:1").format(
+            ext['title'] if ext is not None else tr('Geological cross section'), n_bh, f"{span:.1f}", f"{ky / kx:.1f}")
+         + f"{scale_txt}{plane_txt}{kink_txt}"
+         + (tr(", terrain: DEM") if terr is not None else ""),
          ax, Y(zmax) - 82, 11, "l", True)
 
     # names of the geological units inside the polygons + collision-free placing of the labels

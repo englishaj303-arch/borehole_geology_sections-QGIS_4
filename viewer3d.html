@@ -5,7 +5,7 @@
 <meta name="referrer" content="no-referrer">
 <script>/* clickjacking: the viewer is never shown inside a frame of another page */
 try { if (window.top !== window.self) document.documentElement.style.display = 'none'; } catch (e) { document.documentElement.style.display = 'none'; }</script>
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; object-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; img-src data: blob:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; worker-src 'none'; object-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; img-src data: blob:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Borehole Geology - 3D viewer</title>
 <style>
@@ -363,6 +363,9 @@ canvas.picking{cursor:crosshair}
       <div class="row"><label for="bhm">Traces</label>
         <select id="bhm"><option value="2">On top</option><option value="1">Normal</option><option value="0">Hidden</option></select></div>
       <label class="chk"><input type="checkbox" id="bhl" checked> Names</label>
+      <div class="row"><label for="colm">Columns</label>
+        <select id="colm"><option value="none">Lines only</option><option value="litho">Lithology</option><option value="strat">Stratigraphy</option></select></div>
+      <div class="row"><label for="colw">Column width</label><input id="colw" type="range" min="25" max="400" value="100"></div>
       <div class="row"><label for="bhsz">Label size</label>
         <select id="bhsz"><option value="small">Small</option><option value="medium">Medium</option><option value="large">Large</option></select></div>
       <label class="chk"><input type="checkbox" id="bhd"> Depth in the labels</label>
@@ -449,7 +452,7 @@ function T(s) { return Object.prototype.hasOwnProperty.call(I18N, s) ? I18N[s] :
 })();
 const canvas = $('gl');
 function fail(msg) { const e = $('err'); e.style.display = 'flex'; e.textContent = msg; document.body.classList.add('noside'); $('ptoggle').style.display = 'none'; }
-if (!S || !S.meshes || !S.meshes.length) { window.__webgl2_ok = true; fail(T('No model data.')); return; }
+if (!S || !S.meshes || (!S.meshes.length && !(S.boreholes || []).some(b => b.seg))) { window.__webgl2_ok = true; fail(T('No model data.')); return; }
 const gl = canvas.getContext('webgl2', {antialias: true, preserveDrawingBuffer: true, alpha: false});
 if (!gl) {
   window.__webgl2_ok = false;
@@ -784,7 +787,8 @@ const st = {
   patStr: dnum('pattern_strength', 0.9, 0, 1), soft: DEF.pattern_fill === 'soft',
   edgeKind: S.edge_kinds === 'unit' ? 'unit' : 'all', ghost: false, focus: true,
   sens: dnum('nav_sensitivity', 1, 0.2, 3), invY: DEF.invert_y === true, zcur: true, noBelow: false,
-  bhSize: ['small', 'medium', 'large'].indexOf(DEF.label_size) >= 0 ? DEF.label_size : 'medium', bhDepth: false, bhAll: false, bhSel: -1
+  bhSize: ['small', 'medium', 'large'].indexOf(DEF.label_size) >= 0 ? DEF.label_size : 'medium', bhDepth: false, bhAll: false, bhSel: -1,
+  colMode: (S.columns && S.columns.mode) || 'none', colScale: 1
 };
 lithos.forEach(l => { st.vis[l] = true; st.op[l] = 1; });
 (Array.isArray(S.hidden) ? S.hidden : []).forEach(l => { if (l in st.vis) st.vis[l] = false; });
@@ -994,6 +998,52 @@ function drawMeshes(mode) {
   }
   gl.bindVertexArray(null);
 }
+// borehole columns coloured by lithology / stratigraphic unit (0.33.1): one buffer per (colour, side) so that the
+// sides get a fixed shade and the columns look round; the width is in world units (not stretched by the Z scale)
+const COL = S.columns && S.columns.litho ? S.columns : null, COL_SIDES = 8;
+const colBase = Math.max(horiz * 0.006, 0.2);
+let colCache = null, colSig = '';
+function colTable() { return !COL || st.colMode === 'none' ? null : st.colMode === 'strat' ? COL.strat : COL.litho; }
+function colBuffers() {
+  const sig = st.colMode + ':' + st.colScale;
+  if (sig === colSig) return colCache;
+  if (colCache) colCache.forEach(c => { gl.deleteVertexArray(c.vao.v); gl.deleteBuffer(c.vao.b); });
+  colSig = sig; colCache = [];
+  const table = colTable(); if (!table) return colCache;
+  const r = colBase * st.colScale / 2, parts = {};
+  const ring = [];
+  for (let k = 0; k < COL_SIDES; k++) { const a = 2 * Math.PI * k / COL_SIDES; ring.push([r * Math.cos(a), r * Math.sin(a)]); }
+  const add = (idx, side, pts) => {
+    const col = idx >= 0 && table[idx] ? table[idx][1].slice(0, 7) : '#9a9a9a', key = col + '|' + side;
+    const p = parts[key] || (parts[key] = {col, side, a: []});
+    for (const q of pts) p.a.push(q[0], q[1], q[2]);
+  };
+  for (const t of traces) for (const s of t.seg || []) {
+    const idx = st.colMode === 'strat' ? s[7] : s[6];
+    const top = ring.map(o => [s[0] + o[0], s[1] + o[1], s[2]]), bot = ring.map(o => [s[3] + o[0], s[4] + o[1], s[5]]);
+    for (let k = 0; k < COL_SIDES; k++) {
+      const n = (k + 1) % COL_SIDES;
+      add(idx, k, [top[k], top[n], bot[n], top[k], bot[n], bot[k]]);
+      add(idx, COL_SIDES, [[s[0], s[1], s[2]], top[k], top[n], [s[3], s[4], s[5]], bot[n], bot[k]]);
+    }
+  }
+  for (const key in parts) {
+    const p = parts[key], c = hex(p.col);
+    const shade = p.side === COL_SIDES ? 0.9 : 0.72 + 0.28 * Math.max(0, Math.cos(2 * Math.PI * (p.side + 0.5) / COL_SIDES + Math.PI / 3 * 2));
+    colCache.push({vao: {v: null, b: null}, n: p.a.length / 3, data: p.a, rgb: [c[0] * shade, c[1] * shade, c[2] * shade]});
+  }
+  colCache.forEach(p => { p.vao = mkVao(p.data); p.data = null; });
+  return colCache;
+}
+function drawColumns() {
+  const list = colBuffers();
+  if (!list.length || st.bhMode === 0) return;
+  gl.uniform1i(U.uMode, 2); gl.uniform1f(U.uAlpha, 1); clipUniforms();
+  // "On top": the columns get the nearest slice of the depth range - in front of the model, correct among themselves
+  if (st.bhMode === 2) gl.depthRange(0, 0.001);
+  for (const p of list) { gl.uniform3fv(U.uColor, p.rgb); gl.bindVertexArray(p.vao.v); gl.drawArrays(gl.TRIANGLES, 0, p.n); }
+  if (st.bhMode === 2) gl.depthRange(0, 1);
+}
 function drawLines() {
   gl.uniform1i(U.uMode, 2); gl.uniform1i(U.uClipAxis, -1); gl.uniform1f(U.uAlpha, 1);
   const dark = st.dark;
@@ -1121,6 +1171,7 @@ function render() {
   setCommon();
   drawMeshes(0);
   drawLines();
+  drawColumns();
   drawSectionPreview();
   drawStoredSections();
   gl.bindVertexArray(null);
@@ -1224,7 +1275,7 @@ function pick(px, py) {
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gl.drawBuffers([gl.BACK]);
   const id = a[0] | (a[1] << 8);
-  if (!id || a[3] === 0) return null;
+  if (!id || id > meshes.length || a[3] === 0) return null;
   const depth = d[0] / 255 + d[1] / 255 / 255 + d[2] / 255 / 65025;
   const ip = inv(mul(P, V)); if (!ip) return null;
   const nx = (px / canvas.width) * 2 - 1, ny = 1 - (py / canvas.height) * 2, nz = depth * 2 - 1;
@@ -2798,6 +2849,11 @@ $('bhclear').onclick = () => selectBh(-1);
 $('bhsz').value = st.bhSize; labelsDiv.className = st.bhSize === 'small' ? 'sz-s' : st.bhSize === 'large' ? 'sz-l' : '';
 $('bhsz').onchange = e => { st.bhSize = e.target.value; labelsDiv.className = st.bhSize === 'small' ? 'sz-s' : st.bhSize === 'large' ? 'sz-l' : ''; dirty(); };
 $('bhall').onchange = e => { st.bhAll = e.target.checked; dirty(); };
+$('colm').value = st.colMode;
+$('colm').options[2].disabled = !(COL && COL.strat.length);
+if (!COL) { $('colm').disabled = true; $('colw').disabled = true; }
+$('colm').onchange = e => { st.colMode = e.target.value; dirty(); };
+$('colw').oninput = e => { st.colScale = (+e.target.value) / 100; dirty(); };
 $('bhd').onchange = e => { st.bhDepth = e.target.checked; bhLabels.forEach((el, i) => { el.textContent = bhText(i); el._x = null; }); dirty(); };
 if (!traces.length) { ['bhsz', 'bhd', 'bhf', 'bhfocus', 'bhclear'].forEach(id => { $(id).disabled = true; }); }
 
@@ -2943,7 +2999,7 @@ if (window.ResizeObserver) new ResizeObserver(dirty).observe($('stage'));
 let legSig = null;
 function legendItems() {                                    // 0.31.3: in the stratigraphic order, under the unit headers
   const vis = order.filter(l => st.vis[l] && l !== 'Borehole'), SI = S.strat;   // the borehole pillars are no rock
-  if (!SI || !SI.order || !SI.order.length) return vis.map(l => [l, colors[l].slice(0, 7)]);
+  if (!SI || !SI.order || !SI.order.length) return columnLegend(vis.map(l => [l, colors[l].slice(0, 7)]));
   const out = [], UO = SI.units_of || {};
   SI.order.forEach(u => {
     const ls = vis.filter(l => UO[l] ? UO[l].indexOf(u) >= 0 : SI.unit_of[l] === u);   // 0.31.15: every unit of a lithology
@@ -2951,7 +3007,15 @@ function legendItems() {                                    // 0.31.3: in the st
     out.push([u, null]); ls.forEach(l => out.push([l, colors[l].slice(0, 7)]));
   });
   vis.filter(l => !SI.unit_of[l]).forEach(l => out.push([l, colors[l].slice(0, 7)]));
-  return out;
+  return columnLegend(out);
+}
+function columnLegend(out) {                       // the colours of the columns that the legend does not have yet
+  const table = st.bhMode > 0 ? colTable() : null;
+  if (!table) return out;
+  const have = new Set(out.map(x => x.join('=')));
+  const more = table.map(x => [x[0], x[1].slice(0, 7)]).filter(x => !have.has(x.join('=')));
+  if (st.colMode === 'strat' && traces.some(t => (t.seg || []).some(s => s[7] < 0))) more.push([T('No unit'), '#9a9a9a']);
+  return more.length ? out.concat([[T('Borehole columns'), null]], more) : out;
 }
 function updateLegend() {
   const items = st.legend ? legendItems() : [], sig = items.map(x => x.join('=')).join('|');

@@ -21,6 +21,12 @@ def restore_stores(stores, snapshots):
         store.update(old)
 
 
+def nonblocking_opener(path, flags):
+    """For open(..., opener=): a pipe without a writer must not block the opening (the caller then refuses
+    everything that is not a regular file)."""
+    return os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
+
+
 @contextlib.contextmanager
 def atomic_open(path, encoding="utf-8"):
     """Open a text file for writing that appears at `path` only when the `with` block ends well (it is

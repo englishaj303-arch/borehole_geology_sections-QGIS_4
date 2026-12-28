@@ -1,4 +1,4 @@
-"""Translation of Qt widgets (the dialog, the section / log windows): the walker and the QMessageBox shim.
+"""Translation of Qt widgets (the dialog, the section / log windows): the walker and the message / file dialog shims.
 
 The English text of every widget is kept in a dynamic property, so the language can be switched back and forth
 without a restart.  If the code changes a text after the walk (a label that is updated), the new text is taken
@@ -7,8 +7,8 @@ column names of the user's file); the English text of an item is kept in a data 
 settings stay independent of the language.
 """
 from qgis.PyQt.QtCore import Qt
-from qgis.PyQt.QtWidgets import (QAbstractButton, QComboBox, QGroupBox, QLabel, QLineEdit, QMessageBox, QTabWidget,
-                                 QWidget)
+from qgis.PyQt.QtWidgets import (QAbstractButton, QComboBox, QFileDialog, QGroupBox, QLabel, QLineEdit, QMessageBox,
+                                 QTabWidget, QWidget)
 
 from .i18n import tr
 
@@ -86,6 +86,29 @@ def _wrap(name):
     def call(parent, title, text, *args, **kwargs):
         return original(parent, tr(title), tr(text), *args, **kwargs)
     return staticmethod(call)
+
+
+def _tr_filter(text):
+    """'PNG (*.png);;All files (*)': the whole text when the table has it, else every part (the patterns stay)."""
+    if not isinstance(text, str):
+        return text
+    whole = tr(text)
+    return whole if whole != text else ";;".join(tr(part) for part in text.split(";;"))
+
+
+class FileDialog(QFileDialog):
+    """Drop-in for QFileDialog: the static functions translate the title and the file filter (0.32.8)."""
+    @staticmethod
+    def getSaveFileName(parent=None, caption="", directory="", filter="", *args, **kwargs):      # noqa: A002
+        return QFileDialog.getSaveFileName(parent, tr(caption), directory, _tr_filter(filter), *args, **kwargs)
+
+    @staticmethod
+    def getOpenFileName(parent=None, caption="", directory="", filter="", *args, **kwargs):      # noqa: A002
+        return QFileDialog.getOpenFileName(parent, tr(caption), directory, _tr_filter(filter), *args, **kwargs)
+
+    @staticmethod
+    def getExistingDirectory(parent=None, caption="", directory="", *args, **kwargs):
+        return QFileDialog.getExistingDirectory(parent, tr(caption), directory, *args, **kwargs)
 
 
 class MessageBox(QMessageBox):
